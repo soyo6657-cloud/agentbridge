@@ -4,9 +4,19 @@
 
 Agent App Kit helps developers expose their application's business capabilities to AI agents in a structured, permission-aware, verifiable way — and then independently verify that the agent actually completed the business operation.
 
-- Version: `v0.1.2` (source-first, not published to npm yet)
+- Version: `v0.1.3` (source-first, not published to npm yet)
 - Language: TypeScript, Node.js ≥ 20
 - License: MIT
+
+## Live demo: real LLM verification (v0.1.3)
+
+Beyond the deterministic scripted agent (8/8 scenarios), `pnpm llm-demo` connects a real OpenAI-compatible model (`gpt-5.6`, served as `gpt-5.6-sol`) to the `task-manager` app:
+
+- The model creates task `t4` via `task.create` and attempts `task.delete` on `t3`; the executor returns `PERMISSION_DENIED` because the host context has no `destructive` permission.
+- The model stops retrying, reports the error code, and updates `t1` via `task.update` in a second task.
+- The reliability framework bypasses the SDK result and reads final state through `readState()`; **20/20 assertions pass** across 2/2 tasks (3,608 tokens).
+
+Run `pnpm llm-demo` with `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL` configured in `.env.local` (gitignored) or environment variables. Reports are generated locally under `reports/llm-demo.{json,md}`; the terminal transcript is committed at [docs/assets/llm-demo.svg](docs/assets/llm-demo.svg).
 
 ## Why
 
@@ -36,6 +46,7 @@ pnpm typecheck
 pnpm test      # 120 tests (including security and concurrency regression)
 pnpm demo      # example task-manager app
 pnpm lab       # 8 reliability scenarios -> reports/report.json + report.md
+pnpm llm-demo  # real LLM demo (requires LLM_* in .env.local or environment)
 ```
 
 ## Minimal example
@@ -88,7 +99,7 @@ This is fixed by tests in `tests/e2e.test.ts`.
 ## Honest limitations
 
 - Source-first packages: no `dist/` build or npm publish yet.
-- No real LLM in v0.1.x — deterministic scripted agent only. The report never claims "LLM success rate".
+- The real LLM demo is a small sample (1 OpenAI-compatible model, 2 tasks, 20/20 assertions); it proves the end-to-end tool-calling loop, not an LLM success rate. The deterministic scripted agent remains the main 8/8 reliability suite; a broader LLM harness is planned for v0.3.
 - Only the Direct API adapter exists; WebMCP / MCP adapters are intentionally not written before their APIs are verified.
 - Exported PDF content cannot be asserted automatically (the reference app prints via `window.print()`).
 - Permissions are in-process checks supplied by a trusted host; this is not server-side authorization.

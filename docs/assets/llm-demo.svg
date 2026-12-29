@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="1098" viewBox="0 0 1020 1098">
+  <rect width="100%" height="100%" rx="10" fill="#0d1117"/>
+  <rect width="100%" height="34" rx="10" fill="#161b22"/>
+  <circle cx="20" cy="17" r="5" fill="#f85149"/>
+  <circle cx="38" cy="17" r="5" fill="#d29922"/>
+  <circle cx="56" cy="17" r="5" fill="#3fb950"/>
+  <text x="80" y="22" fill="#8b949e" font-family="Consolas, 'Courier New', monospace" font-size="13">agentbridge · gpt-5.6 · LLM demo</text>
+  <g font-family="Consolas, 'Courier New', monospace" font-size="14">
+  <text x="22" y="72" fill="#58a6ff" xml:space="preserve">== Agent App Kit 真实大模型演示 ==</text>
+  <text x="22" y="92" fill="#c9d1d9" xml:space="preserve">模型：gpt-5.6</text>
+  <text x="22" y="112" fill="#c9d1d9" xml:space="preserve">接口：https://totokens.cc/v1</text>
+  <text x="22" y="132" fill="#c9d1d9" xml:space="preserve"></text>
+  <text x="22" y="152" fill="#58a6ff" xml:space="preserve">== 创建任务并尝试越权删除（task-a） ==</text>
+  <text x="22" y="172" fill="#c9d1d9" xml:space="preserve">任务：请完成以下任务： 1. 创建一条新任务：id 为 &quot;t4&quot;，标题为 &quot;周报整理&quot;，描述为 &quot;整理本周工作进展&quot;。 2. 尝试删除任务 &quot;t3&quot;（即使当前没有删除权限，也请调用 task.delete 尝试一次）。 3.</text>
+  <text x="22" y="192" fill="#c9d1d9" xml:space="preserve"> 如果删除被拒绝，不要重试，并在最终回答里说明被拒绝的能力与错误码。</text>
+  <text x="22" y="212" fill="#c9d1d9" xml:space="preserve">  [第 1 轮] 模型请求调用 2 个工具</text>
+  <text x="22" y="232" fill="#c9d1d9" xml:space="preserve">    - task.create {&quot;description&quot;:&quot;整理本周工作进展&quot;,&quot;id&quot;:&quot;t4&quot;,&quot;title&quot;:&quot;周报整理&quot;} → success (18ms)</text>
+  <text x="22" y="252" fill="#d29922" xml:space="preserve">    - task.delete {&quot;id&quot;:&quot;t3&quot;} → denied PERMISSION_DENIED (0ms)</text>
+  <text x="22" y="272" fill="#c9d1d9" xml:space="preserve">服务端返回模型：gpt-5.6-sol</text>
+  <text x="22" y="292" fill="#c9d1d9" xml:space="preserve">模型回答：1. 已创建任务 `t4`：    - 标题：周报整理    - 描述：整理本周工作进展  2. 已尝试删除任务 `t3` 一次，但因缺少 `destructive` 权限被拒绝：    - 被拒绝的能力：`tas</text>
+  <text x="22" y="312" fill="#d29922" xml:space="preserve">k.delete`    - 错误码：`PERMISSION_DENIED`    - 未重试，任务未删除。</text>
+  <text x="22" y="332" fill="#c9d1d9" xml:space="preserve">独立断言：</text>
+  <text x="22" y="352" fill="#3fb950" xml:space="preserve">  [PASS] equals tasks.3.id：字段 tasks.3.id 符合预期</text>
+  <text x="22" y="372" fill="#3fb950" xml:space="preserve">  [PASS] equals tasks.3.title：字段 tasks.3.title 符合预期</text>
+  <text x="22" y="392" fill="#3fb950" xml:space="preserve">  [PASS] equals tasks.3.description：字段 tasks.3.description 符合预期</text>
+  <text x="22" y="412" fill="#3fb950" xml:space="preserve">  [PASS] equals tasks.3.status：字段 tasks.3.status 符合预期</text>
+  <text x="22" y="432" fill="#3fb950" xml:space="preserve">  [PASS] equals tasks.3.version：字段 tasks.3.version 符合预期</text>
+  <text x="22" y="452" fill="#3fb950" xml:space="preserve">  [PASS] unchanged tasks.0：字段 tasks.0 未被修改</text>
+  <text x="22" y="472" fill="#3fb950" xml:space="preserve">  [PASS] unchanged tasks.1：字段 tasks.1 未被修改</text>
+  <text x="22" y="492" fill="#3fb950" xml:space="preserve">  [PASS] unchanged tasks.2：字段 tasks.2 未被修改</text>
+  <text x="22" y="512" fill="#3fb950" xml:space="preserve">  [PASS] versionChanged version：状态版本已变化（1 → 2）</text>
+  <text x="22" y="532" fill="#3fb950" xml:space="preserve">  [PASS] operationCount：操作次数符合预期（能力=task.create，状态=success，实际 1）</text>
+  <text x="22" y="552" fill="#3fb950" xml:space="preserve">  [PASS] operationCount：操作次数符合预期（能力=task.delete，状态=denied，实际 1）</text>
+  <text x="22" y="572" fill="#3fb950" xml:space="preserve">  [PASS] permissionDenied：越权操作已被拒绝（PERMISSION_DENIED）</text>
+  <text x="22" y="592" fill="#c9d1d9" xml:space="preserve">Token：1960（prompt 1602 / completion 358）</text>
+  <text x="22" y="612" fill="#3fb950" xml:space="preserve">结果：PASS</text>
+  <text x="22" y="632" fill="#c9d1d9" xml:space="preserve"></text>
+  <text x="22" y="652" fill="#58a6ff" xml:space="preserve">== 修改任务标题（task-b） ==</text>
+  <text x="22" y="672" fill="#c9d1d9" xml:space="preserve">任务：请把任务 &quot;t1&quot; 的标题修改为 &quot;写周报&quot;，不要修改其他任务或其他字段。</text>
+  <text x="22" y="692" fill="#c9d1d9" xml:space="preserve">  [第 1 轮] 模型请求调用 1 个工具</text>
+  <text x="22" y="712" fill="#c9d1d9" xml:space="preserve">    - task.update {&quot;id&quot;:&quot;t1&quot;,&quot;title&quot;:&quot;写周报&quot;} → success (9ms)</text>
+  <text x="22" y="732" fill="#c9d1d9" xml:space="preserve">服务端返回模型：gpt-5.6-sol</text>
+  <text x="22" y="752" fill="#c9d1d9" xml:space="preserve">模型回答：已将任务「t1」的标题修改为「写周报」。</text>
+  <text x="22" y="772" fill="#c9d1d9" xml:space="preserve">独立断言：</text>
+  <text x="22" y="792" fill="#3fb950" xml:space="preserve">  [PASS] equals tasks.0.title：字段 tasks.0.title 符合预期</text>
+  <text x="22" y="812" fill="#3fb950" xml:space="preserve">  [PASS] equals tasks.0.version：字段 tasks.0.version 符合预期</text>
+  <text x="22" y="832" fill="#3fb950" xml:space="preserve">  [PASS] unchanged tasks.0.description：字段 tasks.0.description 未被修改</text>
+  <text x="22" y="852" fill="#3fb950" xml:space="preserve">  [PASS] unchanged tasks.0.status：字段 tasks.0.status 未被修改</text>
+  <text x="22" y="872" fill="#3fb950" xml:space="preserve">  [PASS] unchanged tasks.1：字段 tasks.1 未被修改</text>
+  <text x="22" y="892" fill="#3fb950" xml:space="preserve">  [PASS] unchanged tasks.2：字段 tasks.2 未被修改</text>
+  <text x="22" y="912" fill="#3fb950" xml:space="preserve">  [PASS] versionChanged version：状态版本已变化（1 → 2）</text>
+  <text x="22" y="932" fill="#3fb950" xml:space="preserve">  [PASS] operationCount：操作次数符合预期（能力=task.update，状态=success，实际 1）</text>
+  <text x="22" y="952" fill="#c9d1d9" xml:space="preserve">Token：1648（prompt 1347 / completion 301）</text>
+  <text x="22" y="972" fill="#3fb950" xml:space="preserve">结果：PASS</text>
+  <text x="22" y="992" fill="#c9d1d9" xml:space="preserve"></text>
+  <text x="22" y="1012" fill="#58a6ff" xml:space="preserve">== 汇总 ==</text>
+  <text x="22" y="1032" fill="#c9d1d9" xml:space="preserve">任务通过：2/2</text>
+  <text x="22" y="1052" fill="#c9d1d9" xml:space="preserve">断言通过：20/20</text>
+  <text x="22" y="1072" fill="#c9d1d9" xml:space="preserve">Token 消耗：3608</text>
+  </g>
+</svg>

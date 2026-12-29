@@ -1,4 +1,4 @@
-# API 参考（v0.1.2）
+# API 参考（v0.1.3）
 
 所有包均为源码入口（`src/index.ts`），在 Node.js ≥ 20 下通过 `tsx` / `vitest` 运行。
 
@@ -317,4 +317,4 @@ await adapter.call({ capability, input, requestId?, actor?, permissions?, idempo
 
 ## 4. 稳定性说明
 
-v0.1.2 的公开 API 已覆盖上述内容；v0.2.1 计划加入构建产物与 npm 发布，届时会保证 `main` / `types` / `exports` 指向编译产物，源码入口的行为不变。
+v0.1.3 的公开 API 与 v0.1.2 一致（v0.1.3 仅新增 `scripts/llm-demo.ts` 演示脚本，不改动 `packages/core` 架构）；v0.2.1 计划加入构建产物与 npm 发布，届时会保证 `main` / `types` / `exports` 指向编译产物，源码入口的行为不变。

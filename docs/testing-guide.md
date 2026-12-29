@@ -59,6 +59,21 @@ LAB_REPETITIONS=30 pnpm lab          # bash
 
 输出：`reports/report.json`、`reports/report.md`。存在失败断言时进程退出码为 1。
 
+### 真实大模型演示（v0.1.3）
+
+```bash
+# 在 .env.local 或环境变量中配置：
+# LLM_API_KEY / LLM_BASE_URL / LLM_MODEL（也兼容 DEEPSEEK_*）
+pnpm llm-demo
+```
+
+脚本从 `TaskManagerApp.listCapabilities()` 生成工具定义，调用真实模型完成 2 个任务，并直接通过 `app.readState()` 读取最终状态交给 `evaluateAssertions()` 独立断言。输出：
+
+- `reports/llm-demo.json` / `reports/llm-demo.md`（本地生成，gitignore）
+- `docs/assets/llm-demo.svg`（真实终端实录）
+
+该演示需要网络与 API Key，不加入 `pnpm verify`，避免 CI 依赖外部模型。
+
 ## 3. 编写一个新场景
 
 1. 在 `scenarios/` 新建 JSON。
@@ -149,7 +164,7 @@ Node 20 与 22 两套矩阵。
 
 ## 7. 已知测试局限
 
-- 脚本代理是确定性执行，无法覆盖"Agent 选错能力"这类推理错误；这类问题需要真实模型 Harness（路线图 v0.3）。
+- 脚本代理是确定性执行，无法覆盖"Agent 选错能力"这类推理错误；v0.1.3 的真实大模型演示仅覆盖 1 个模型、2 个任务，完整的多场景真实模型 Harness 仍在路线图 v0.3。
 - 没有多进程并发压力测试；`STATE_CONFLICT` 通过串行版本号验证；幂等并发合并只在单进程/共享仓库实例范围内验证。
 - 导出（PDF）内容无法自动断言，场景中没有导出类断言。
 - 耗时数据量级很小，P95 只作趋势参考，不能当作性能结论。

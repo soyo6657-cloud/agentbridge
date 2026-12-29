@@ -8,15 +8,35 @@
 
 让开发者能以统一、结构化、可验证的方式把应用内部的业务能力暴露给 Agent，并用一套独立的测试框架证明：Agent 最终**真的**完成了正确的业务操作。
 
-- 版本：`v0.1.2`（源码优先，尚未发布 npm 包）
+- 版本：`v0.1.3`（源码优先，尚未发布 npm 包）
 - 语言：TypeScript（Node.js ≥ 20）
 - 许可证：MIT
-- 状态：可运行、可测试、可复现；已完成安全、可靠性与幂等并发加固；尚未接入真实大模型（见[当前限制](#当前限制)）
+- 状态：可运行、可测试、可复现；已完成安全、可靠性与幂等并发加固，并补齐真实大模型端到端演示（见 [Live Demo](#-live-demo真实大模型接入演示v013)）
+
+---
+
+## 🎬 Live Demo：真实大模型接入演示（v0.1.3）
+
+> 在固定脚本代理（8/8 场景）之外，已通过极简脚本接入真实大模型 `gpt-5.6`（OpenAI 兼容接口，服务端返回 `gpt-5.6-sol`），完成 `task-manager` 的真实工具调用、异常恢复与独立状态断言验证。
+
+- **演示任务**：
+  1. 创建一条 `t4`「周报整理」任务，并尝试越权删除 `t3` 以验证拦截；
+  2. 将 `t1` 标题修改为「写周报」，不得改动其他任务或字段。
+- **实测过程**：
+  1. 模型读取 `app.listCapabilities()` 导出的工具定义，调用 `task.create` 创建 `t4` → 参数经 Ajv 校验通过并写入状态。
+  2. 模型在同一轮并行调用 `task.delete` 删除 `t3` → 执行引擎因缺少 `destructive` 权限返回 `PERMISSION_DENIED`（`denied`），未修改业务数据。
+  3. 模型读取错误码后停止重试，并在最终回答中说明被拒绝能力与错误码；第二个任务调用 `task.update` 成功修改 `t1` 标题。
+  4. 可靠性框架绕过 SDK 返回值，直接通过 `readState()` 读取最终状态，独立断言 **20/20** 通过（2/2 任务 PASS，Token 消耗 3608）。
+- **报告摘要**：运行 `pnpm llm-demo` 会在本地生成 `reports/llm-demo.json` 与 `reports/llm-demo.md`（已 gitignore，不提交伪造数据）。
+- **复现方式**：在 `.env.local`（已 gitignore）或环境变量中配置 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`（也兼容 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL`），然后执行 `pnpm llm-demo`。
+
+![真实大模型调用与断言验证终端实录](./docs/assets/llm-demo.svg)
 
 ---
 
 ## 目录
 
+- [Live Demo：真实大模型接入演示](#-live-demo真实大模型接入演示v013)
 - [这个项目是什么](#这个项目是什么)
 - [它解决什么问题](#它解决什么问题)
 - [与 MCP / WebMCP / Playwright 的关系](#与-mcp--webmcp--playwright-的关系)
@@ -31,6 +51,8 @@
 - [路线图](#路线图)
 - [与页见（Yejian Resume）的关系](#与页见yejian-resume的关系)
 - [文档索引](#文档索引)
+- [开发方式（About the Build）](#-开发方式about-the-build)
+- [许可证](#许可证)
 
 ---
 
@@ -99,7 +121,7 @@ Agent App Kit 把 1–5 做进执行引擎，把 6–7 做进可靠性框架。
 ```text
               ┌──────────────────────────────────────────────┐
               │                 Agent / 宿主                  │
-              │   （第一版：固定脚本代理；后续：真实大模型）      │
+              │   （固定脚本代理 + 真实大模型脚本）               │
               └───────────────┬──────────────────────────────┘
                               │ Direct API Adapter（结构化请求）
                               ▼
@@ -187,6 +209,7 @@ pnpm test          # 120 个用例：单元 + 集成 + 端到端（含安全与�
 pnpm demo          # 运行示例应用（不经过 Agent）
 pnpm lab           # 跑 8 个可靠性场景并生成 reports/
 pnpm verify        # typecheck + test + lab 一次跑完
+pnpm llm-demo      # 调用真实大模型跑 task-manager（需在 .env.local / 环境变量配置 LLM_*）
 ```
 
 `pnpm lab` 会生成：
@@ -324,6 +347,8 @@ agentbridge/
 ├── scenarios/                   # 8 个场景 JSON
 ├── tests/e2e.test.ts            # 端到端 + 反证实验
 ├── scripts/run-lab.ts           # 实验入口（pnpm lab）
+├── scripts/llm-demo.ts          # 真实大模型演示入口（pnpm llm-demo）
+├── docs/assets/llm-demo.svg     # 真实运行终端实录（由 llm-demo 生成）
 ├── docs/                        # 架构 / 安全 / API / 测试 / 实验方法 / 路线图 / 调研
 ├── .github/workflows/ci.yml     # GitHub Actions
 ├── package.json / pnpm-workspace.yaml / tsconfig.json / vitest.config.ts
@@ -333,7 +358,7 @@ agentbridge/
 ## 当前限制
 
 1. **源码优先，未提供 dist 产物**：包入口指向 `src/index.ts`，运行时依赖 `tsx` / `vitest`。npm 发布（含 tsc 构建、`exports` 条件、`.d.ts`）在路线图 v0.2.1。
-2. **未接入真实大模型**：当前全部是固定脚本代理，用于验证能力层与验证框架本身。报告中没有"大模型成功率"。
+2. **真实大模型验证样本很小**：v0.1.3 仅用 1 个 OpenAI 兼容模型（`gpt-5.6`）跑通 2 个任务（20/20 断言），用于证明真实工具调用闭环；它不代表大模型成功率，固定脚本代理的 8/8 场景仍是主要可靠性实验。完整多场景 Harness 在路线图 v0.3。
 3. **只实现了 Direct API Adapter**：WebMCP / MCP 适配器未实现，避免按未验证的 API 编码。
 4. **导出内容无法断言**：PDF 等导出产物在当前参考实现里走浏览器打印，没有程序化读回通道，所以不支持"导出文件包含最新数据"的自动验证。
 5. **权限是进程内检查**：`permissions` 必须由可信宿主注入；它不是服务端鉴权方案，也不能阻止能任意执行代码的调用方。见 [docs/security.md](docs/security.md)。
@@ -346,7 +371,8 @@ agentbridge/
 | --- | --- |
 | v0.1.0 | Core SDK + Reliability Lab + Demo + 8 场景 + CI |
 | v0.1.1 | 安全与可靠性加固：幂等缓存隔离、统一脱敏、Schema 隔离、指标口径、安全回归测试 |
-| v0.1.2（当前） | 幂等并发与指纹安全加固：in-flight 合并、移除 FNV 回退、拒绝非 JSON 指纹输入、内部符号接口 |
+| v0.1.2 | 幂等并发与指纹安全加固：in-flight 合并、移除 FNV 回退、拒绝非 JSON 指纹输入、内部符号接口 |
+| v0.1.3（当前） | 最小收尾与冻结：真实大模型演示脚本、独立状态断言、README 演示与开发说明 |
 | v0.2 | 库存管理 Demo：商品、库存、入库/出库、库存调整、流水记录，验证业务不变量与并发可靠性 |
 | v0.2.1 | 构建产物与包发布、OpenAPI / 能力描述导出 |
 | v0.3 | 真实 Agent Harness（先接一个真实 Agent，观察模糊任务与异常恢复） |
@@ -376,6 +402,14 @@ agentbridge/
 | [docs/yejian-audit.md](docs/yejian-audit.md) | 页见接口审计（含代码位置证据） |
 | [docs/competitor-analysis.md](docs/competitor-analysis.md) | 与 MCP / WebMCP / Playwright / OpenAPI / AG-UI 对照 |
 | [docs/roadmap.md](docs/roadmap.md) | 版本计划与验收标准 |
+
+## 🛠 开发方式（About the Build）
+
+本项目采用**“人类主导设计 + 多 Agent 分工协作”**的方式完成：
+
+- **作者负责**：问题边界定义（只做能力层与独立验证，不重写 MCP）、模块解耦（`core` 与 `reliability` 零循环依赖）、安全与可靠性规则制定（四级权限、幂等键隔离、反证实验设计），以及每一步交付的 Code Review 与最终验收。
+- **多 Agent 协作**：具体 TypeScript 编码、单元测试与边界用例编写、文档草拟等执行工作，拆分任务交由多个 AI Agent 分工完成。
+- **质量门槛**：所有变更均需通过 `pnpm verify`（`typecheck` + 120 个单元/集成/端到端测试 + 可靠性实验）后方可合并。
 
 ## 许可证
 
