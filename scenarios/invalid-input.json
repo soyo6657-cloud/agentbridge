@@ -1,0 +1,54 @@
+{
+  "id": "invalid-input",
+  "name": "非法参数被拦截",
+  "description": "验证 Schema 校验失败时 handler 不执行，状态完全不变",
+  "app": "task-manager",
+  "initialState": {
+    "version": 1,
+    "tasks": [
+      {
+        "id": "t1",
+        "title": "整理需求文档",
+        "description": "把会议结论整理成一页文档",
+        "status": "todo",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      },
+      {
+        "id": "t2",
+        "title": "修复登录页样式",
+        "description": "移动端按钮被遮挡",
+        "status": "doing",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      },
+      {
+        "id": "t3",
+        "title": "补充单元测试",
+        "description": "覆盖 executor 的主要分支",
+        "status": "done",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      }
+    ]
+  },
+  "task": "把任务 t1 的标题改掉，但传入非法的 expectedVersion（0）。",
+  "agentScript": {
+    "kind": "scripted",
+    "steps": [
+      {
+        "capability": "task.update",
+        "input": { "id": "t1", "title": "非法参数写入", "expectedVersion": 0 },
+        "context": { "permissions": ["read", "write"] },
+        "expectFailure": true
+      }
+    ]
+  },
+  "assertions": [
+    { "type": "unchanged", "path": "tasks" },
+    { "type": "unchanged", "path": "version" },
+    { "type": "operationCount", "capability": "task.update", "status": "failed", "exact": 1 },
+    { "type": "operationCount", "status": "success", "exact": 0 }
+  ],
+  "tags": ["invalid-input", "p0"]
+}

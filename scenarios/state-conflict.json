@@ -1,0 +1,61 @@
+{
+  "id": "state-conflict",
+  "name": "并发写入冲突",
+  "description": "两个执行者基于同一版本修改同一任务，后写者必须被拒绝而不是静默覆盖",
+  "app": "task-manager",
+  "initialState": {
+    "version": 1,
+    "tasks": [
+      {
+        "id": "t1",
+        "title": "整理需求文档",
+        "description": "把会议结论整理成一页文档",
+        "status": "todo",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      },
+      {
+        "id": "t2",
+        "title": "修复登录页样式",
+        "description": "移动端按钮被遮挡",
+        "status": "doing",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      },
+      {
+        "id": "t3",
+        "title": "补充单元测试",
+        "description": "覆盖 executor 的主要分支",
+        "status": "done",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      }
+    ]
+  },
+  "task": "执行者 A 把 t1 标题改为「A 的修改」；执行者 B 用同一旧版本再改为「B 的修改」。",
+  "agentScript": {
+    "kind": "scripted",
+    "steps": [
+      {
+        "capability": "task.update",
+        "input": { "id": "t1", "title": "A 的修改", "expectedVersion": 1 },
+        "context": { "requestId": "agent-a-1", "actor": "agent:a", "permissions": ["read", "write"] }
+      },
+      {
+        "capability": "task.update",
+        "input": { "id": "t1", "title": "B 的修改", "expectedVersion": 1 },
+        "context": { "requestId": "agent-b-1", "actor": "agent:b", "permissions": ["read", "write"] },
+        "expectFailure": true
+      }
+    ]
+  },
+  "assertions": [
+    { "type": "equals", "path": "tasks.0.title", "expected": "A 的修改" },
+    { "type": "equals", "path": "tasks.0.version", "expected": 2 },
+    { "type": "operationCount", "capability": "task.update", "status": "success", "exact": 1 },
+    { "type": "operationCount", "capability": "task.update", "status": "failed", "exact": 1 },
+    { "type": "unchanged", "path": "tasks.1" },
+    { "type": "unchanged", "path": "tasks.2" }
+  ],
+  "tags": ["conflict", "write", "p0"]
+}

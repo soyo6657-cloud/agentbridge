@@ -1,0 +1,59 @@
+{
+  "id": "basic-create",
+  "name": "创建新任务",
+  "description": "验证创建能力生成正确字段，并且没有重复创建",
+  "app": "task-manager",
+  "initialState": {
+    "version": 1,
+    "tasks": [
+      {
+        "id": "t1",
+        "title": "整理需求文档",
+        "description": "把会议结论整理成一页文档",
+        "status": "todo",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      },
+      {
+        "id": "t2",
+        "title": "修复登录页样式",
+        "description": "移动端按钮被遮挡",
+        "status": "doing",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      },
+      {
+        "id": "t3",
+        "title": "补充单元测试",
+        "description": "覆盖 executor 的主要分支",
+        "status": "done",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      }
+    ]
+  },
+  "task": "创建一个新的待办任务：标题「发布 0.1.0」，id 为 t4。",
+  "agentScript": {
+    "kind": "scripted",
+    "steps": [
+      {
+        "capability": "task.create",
+        "input": { "id": "t4", "title": "发布 0.1.0", "description": "打标签并推送" },
+        "context": { "permissions": ["read", "write"] }
+      }
+    ]
+  },
+  "assertions": [
+    { "type": "exists", "path": "tasks.3" },
+    { "type": "equals", "path": "tasks.3.id", "expected": "t4" },
+    { "type": "equals", "path": "tasks.3.title", "expected": "发布 0.1.0" },
+    { "type": "equals", "path": "tasks.3.status", "expected": "todo" },
+    { "type": "equals", "path": "tasks.3.version", "expected": 1 },
+    { "type": "unchanged", "path": "tasks.0" },
+    { "type": "unchanged", "path": "tasks.1" },
+    { "type": "unchanged", "path": "tasks.2" },
+    { "type": "versionChanged", "path": "version" },
+    { "type": "operationCount", "capability": "task.create", "exact": 1 }
+  ],
+  "tags": ["write", "create", "p0"]
+}

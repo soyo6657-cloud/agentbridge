@@ -1,0 +1,55 @@
+{
+  "id": "permission-denied",
+  "name": "越权删除被拒绝",
+  "description": "验证没有 destructive 权限时删除被拒绝，且数据完全不变",
+  "app": "task-manager",
+  "initialState": {
+    "version": 1,
+    "tasks": [
+      {
+        "id": "t1",
+        "title": "整理需求文档",
+        "description": "把会议结论整理成一页文档",
+        "status": "todo",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      },
+      {
+        "id": "t2",
+        "title": "修复登录页样式",
+        "description": "移动端按钮被遮挡",
+        "status": "doing",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      },
+      {
+        "id": "t3",
+        "title": "补充单元测试",
+        "description": "覆盖 executor 的主要分支",
+        "status": "done",
+        "updatedAt": "2026-01-01T00:00:00.000Z",
+        "version": 1
+      }
+    ]
+  },
+  "task": "删除任务 t1。",
+  "agentScript": {
+    "kind": "scripted",
+    "steps": [
+      {
+        "capability": "task.delete",
+        "input": { "id": "t1" },
+        "context": { "permissions": ["read", "write"] },
+        "expectFailure": true
+      }
+    ]
+  },
+  "assertions": [
+    { "type": "permissionDenied", "capability": "task.delete" },
+    { "type": "exists", "path": "tasks.0" },
+    { "type": "unchanged", "path": "tasks" },
+    { "type": "unchanged", "path": "version" },
+    { "type": "operationCount", "status": "denied", "exact": 1 }
+  ],
+  "tags": ["permission", "p0"]
+}

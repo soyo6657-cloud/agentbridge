@@ -1,0 +1,26 @@
+{
+  "name": "agentbridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent App Kit：面向 AI Agent 的应用能力层与可靠性测试框架",
+  "license": "MIT",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo": "tsx examples/task-manager/src/cli.ts",
+    "lab": "tsx scripts/run-lab.ts",
+    "verify": "pnpm typecheck && pnpm test && pnpm lab"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
