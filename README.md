@@ -1,6 +1,10 @@
 # Agent App Kit
 
+[![CI](https://github.com/soyo6657-cloud/agentbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/soyo6657-cloud/agentbridge/actions/workflows/ci.yml)
+
 **面向 AI Agent 的应用能力层与操作可靠性测试框架。**
+
+仓库地址：https://github.com/soyo6657-cloud/agentbridge
 
 让开发者能以统一、结构化、可验证的方式把应用内部的业务能力暴露给 Agent，并用一套独立的测试框架证明：Agent 最终**真的**完成了正确的业务操作。
 
@@ -166,7 +170,7 @@ Core 与 Reliability 没有任何循环依赖：Reliability 只依赖 Core 的�
 环境要求：Node.js ≥ 20、pnpm 9。
 
 ```bash
-git clone <本仓库地址> agentbridge
+git clone https://github.com/soyo6657-cloud/agentbridge.git
 cd agentbridge
 pnpm install
 
