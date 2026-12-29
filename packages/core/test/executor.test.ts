@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CapabilityExecutor,
   CapabilityRegistry,
   Errors,
+  MemoryIdempotencyStore,
   OperationTracer,
   type ExecutionContext,
   type StateAdapter
@@ -484,6 +485,280 @@ describe("CapabilityExecutor", () => {
     expect(allowed.success).toBe(true);
     expect(allowed.replayed).toBe(false);
     expect(createCalls).toHaveLength(1);
+  });
+
+  it("并发相同幂等键请求只执行一次 handler，其余等待并复用结果", async () => {
+    const registry = new CapabilityRegistry();
+    let calls = 0;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    registry.register<{ id: string }, { id: string }>({
+      name: "slow.create",
+      version: "1.0.0",
+      description: "慢速创建",
+      permission: "write",
+      idempotent: true,
+      inputSchema: {
+        type: "object",
+        required: ["id"],
+        additionalProperties: false,
+        properties: { id: { type: "string" } }
+      },
+      handler: async (input) => {
+        calls += 1;
+        markStarted();
+        await gate;
+        return { id: input.id };
+      }
+    });
+
+    const executor = new CapabilityExecutor({ registry });
+    const ctx = (requestId: string): ExecutionContext => ({
+      actor: "agent:test",
+      permissions: ["write"],
+      requestId,
+      idempotencyKey: "same-concurrent-key"
+    });
+
+    const first = executor.execute("slow.create", { id: "x" }, ctx("r1"));
+    await started;
+    const second = executor.execute("slow.create", { id: "x" }, ctx("r2"));
+    let secondSettled = false;
+    void second.then(() => {
+      secondSettled = true;
+    });
+
+    // 给第二个请求足够时间进入等待，而不是等 leader 完成后再命中缓存
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toBe(1);
+    expect(secondSettled).toBe(false);
+
+    release();
+    const [r1, r2] = await Promise.all([first, second]);
+
+    expect(calls).toBe(1);
+    expect(r1.success).toBe(true);
+    expect(r2.success).toBe(true);
+    expect(r1.replayed).toBe(false);
+    expect(r2.replayed).toBe(true);
+    expect(r2.data).toEqual({ id: "x" });
+  });
+
+  it("共享同一幂等仓库的多个执行引擎也能合并并发请求", async () => {
+    const registry = new CapabilityRegistry();
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    registry.register<{ id: string }, { id: string }>({
+      name: "shared.create",
+      version: "1.0.0",
+      description: "共享仓库测试",
+      permission: "write",
+      idempotent: true,
+      inputSchema: {
+        type: "object",
+        required: ["id"],
+        additionalProperties: false,
+        properties: { id: { type: "string" } }
+      },
+      handler: async (input) => {
+        calls += 1;
+        await gate;
+        return { id: input.id };
+      }
+    });
+
+    const store = new MemoryIdempotencyStore();
+    const executorA = new CapabilityExecutor({ registry, idempotencyStore: store });
+    const executorB = new CapabilityExecutor({ registry, idempotencyStore: store });
+    const ctx = (requestId: string): ExecutionContext => ({
+      actor: "agent:test",
+      permissions: ["write"],
+      requestId,
+      idempotencyKey: "shared-store-key"
+    });
+
+    const first = executorA.execute("shared.create", { id: "x" }, ctx("r1"));
+    const second = executorB.execute("shared.create", { id: "x" }, ctx("r2"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toBe(1);
+    release();
+
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(calls).toBe(1);
+    expect(r1.success).toBe(true);
+    expect(r2.success).toBe(true);
+    expect(r1.replayed).toBe(false);
+    expect(r2.replayed).toBe(true);
+  });
+
+  it("并发相同幂等键但参数不同时拒绝重放，handler 只执行一次", async () => {
+    const registry = new CapabilityRegistry();
+    let calls = 0;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    registry.register<{ id: string }, { id: string }>({
+      name: "slow.create",
+      version: "1.0.0",
+      description: "慢速创建",
+      permission: "write",
+      idempotent: true,
+      inputSchema: {
+        type: "object",
+        required: ["id"],
+        additionalProperties: false,
+        properties: { id: { type: "string" } }
+      },
+      handler: async (input) => {
+        calls += 1;
+        markStarted();
+        await gate;
+        return { id: input.id };
+      }
+    });
+
+    const executor = new CapabilityExecutor({ registry });
+    const ctx = (requestId: string): ExecutionContext => ({
+      actor: "agent:test",
+      permissions: ["write"],
+      requestId,
+      idempotencyKey: "same-key-different-input"
+    });
+
+    const first = executor.execute("slow.create", { id: "x" }, ctx("r1"));
+    await started;
+    const second = executor.execute("slow.create", { id: "y" }, ctx("r2"));
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    const [r1, r2] = await Promise.all([first, second]);
+
+    expect(calls).toBe(1);
+    expect(r1.success).toBe(true);
+    expect(r2.success).toBe(false);
+    expect(r2.error?.code).toBe("IDEMPOTENCY_KEY_REUSED");
+  });
+
+  it("并发请求遇到 leader 失败时共享失败结果，且后续可重试", async () => {
+    const registry = new CapabilityRegistry();
+    let calls = 0;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    registry.register<Record<string, never>, { ok: boolean }>({
+      name: "slow.flaky",
+      version: "1.0.0",
+      description: "首次失败、之后成功的操作",
+      permission: "write",
+      idempotent: true,
+      inputSchema: { type: "object", additionalProperties: false },
+      handler: async () => {
+        calls += 1;
+        if (calls === 1) {
+          markStarted();
+          await gate;
+          throw new Error("首次执行失败");
+        }
+        return { ok: true };
+      }
+    });
+
+    const executor = new CapabilityExecutor({ registry });
+    const ctx = (requestId: string): ExecutionContext => ({
+      actor: "agent:test",
+      permissions: ["write"],
+      requestId,
+      idempotencyKey: "flaky-key"
+    });
+
+    const first = executor.execute("slow.flaky", {}, ctx("r1"));
+    await started;
+    const second = executor.execute("slow.flaky", {}, ctx("r2"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(calls).toBe(1);
+    expect(r1.success).toBe(false);
+    expect(r2.success).toBe(false);
+    expect(r1.error?.code).toBe("HANDLER_ERROR");
+    expect(r2.error?.code).toBe("HANDLER_ERROR");
+
+    const third = await executor.execute("slow.flaky", {}, ctx("r3"));
+    expect(third.success).toBe(true);
+    expect(third.replayed).toBe(false);
+    expect(calls).toBe(2);
+  });
+
+  it("WebCrypto 不可用时拒绝幂等重放，不降级为非密码学哈希", async () => {
+    const { executor, createCalls } = setup();
+    try {
+      vi.stubGlobal("crypto", {});
+      const result = await executor.execute(
+        "task.create",
+        { id: "t2", title: "新任务" },
+        context({ idempotencyKey: "no-crypto" })
+      );
+
+      expect(result.success).toBe(false);
+      expect(result.status).toBe("failed");
+      expect(result.error?.code).toBe("IDEMPOTENCY_UNAVAILABLE");
+      expect(createCalls).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("幂等请求包含非 JSON 数据时被拒绝，不进入 handler", async () => {
+    const { executor } = setup();
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+
+    const withDate = await executor.execute(
+      "debug.echo",
+      { when: new Date() },
+      context({ idempotencyKey: "non-json-date" })
+    );
+    expect(withDate.error?.code).toBe("INVALID_INPUT");
+    expect(withDate.error?.message).toContain("Date");
+
+    const withFunction = await executor.execute(
+      "debug.echo",
+      { fn: () => 1 },
+      context({ idempotencyKey: "non-json-function" })
+    );
+    expect(withFunction.error?.code).toBe("INVALID_INPUT");
+
+    const withCircular = await executor.execute(
+      "debug.echo",
+      circular,
+      context({ idempotencyKey: "non-json-circular" })
+    );
+    expect(withCircular.error?.code).toBe("INVALID_INPUT");
+    expect(withCircular.error?.message).toContain("循环引用");
   });
 
   it("追踪记录中的敏感输入被脱敏", async () => {

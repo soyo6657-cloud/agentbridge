@@ -4,7 +4,7 @@
 
 Agent App Kit helps developers expose their application's business capabilities to AI agents in a structured, permission-aware, verifiable way — and then independently verify that the agent actually completed the business operation.
 
-- Version: `v0.1.1` (source-first, not published to npm yet)
+- Version: `v0.1.2` (source-first, not published to npm yet)
 - Language: TypeScript, Node.js ≥ 20
 - License: MIT
 
@@ -33,7 +33,7 @@ git clone <repo> agentbridge
 cd agentbridge
 pnpm install
 pnpm typecheck
-pnpm test      # 114 tests (including security regression)
+pnpm test      # 120 tests (including security and concurrency regression)
 pnpm demo      # example task-manager app
 pnpm lab       # 8 reliability scenarios -> reports/report.json + report.md
 ```
@@ -75,12 +75,14 @@ const result = await executor.execute(
 
 This is fixed by tests in `tests/e2e.test.ts`.
 
-## Security hardening (v0.1.1)
+## Security hardening (v0.1.1 + v0.1.2)
 
 - Idempotency cache lookup happens **after** input validation and permission checks.
 - Idempotency keys are scoped by capability + version + actor and bound to a request-content fingerprint (SHA-256); reusing a key with different input returns `IDEMPOTENCY_KEY_REUSED`.
+- Concurrent requests with the same idempotency key are coalesced via an in-flight Promise: only one handler runs, other requests wait and reuse the result. Executors sharing the same `IdempotencyStore` share the coordination table.
+- There is no non-cryptographic fingerprint fallback: if WebCrypto is unavailable, idempotent replay is refused with `IDEMPOTENCY_UNAVAILABLE`. Fingerprint input must be JSON-compatible; Date, function, Symbol, BigInt, non-finite numbers, undefined and circular references are rejected with `INVALID_INPUT`.
 - Operation traces redact `inputSummary`, `changes` (including nested sensitive fields), and `error` message/details.
-- Exported capability descriptors and `get()` / `require()` return isolated schema copies; external mutation cannot affect validation.
+- Exported capability descriptors and `get()` / `require()` return isolated schema copies; the executor resolves internal definitions via a package-internal symbol that is not exported from the public API.
 - `finalStateCorrectRate` is computed only over runs that contain state assertions, and is `null` when there are no such runs.
 
 ## Honest limitations

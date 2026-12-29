@@ -1,4 +1,5 @@
 import { AgentAppKitError, Errors, toAgentAppKitError } from "./errors";
+import { RESOLVE_FOR_EXECUTION } from "./internal";
 import { PermissionManager } from "./permission";
 import type { CapabilityRegistry } from "./registry";
 import { diffStates, type StateAdapter } from "./state";
@@ -24,6 +25,54 @@ export interface IdempotencyStore {
   get(key: string): IdempotencyRecord | undefined;
   set(key: string, record: IdempotencyRecord): void;
   clear(): void;
+}
+
+/** 正在执行中的幂等请求结果，供并发等待者复用 */
+interface InFlightOutcome {
+  status: ExecutionStatus;
+  data?: unknown;
+  error?: ExecutionError;
+  changes?: StateChange[];
+}
+
+interface InFlightEntry {
+  fingerprint: string;
+  promise: Promise<InFlightOutcome>;
+}
+
+/**
+ * 按幂等仓库实例共享 in-flight 表：共享同一个 IdempotencyStore 的多个执行引擎
+ * 也能协调同一缓存键的并发请求。不同仓库实例之间没有共享缓存，不需要协调。
+ */
+const inFlightByStore = new WeakMap<IdempotencyStore, Map<string, InFlightEntry>>();
+
+function inFlightMapFor(store: IdempotencyStore): Map<string, InFlightEntry> {
+  let map = inFlightByStore.get(store);
+  if (!map) {
+    map = new Map<string, InFlightEntry>();
+    inFlightByStore.set(store, map);
+  }
+  return map;
+}
+
+function createDeferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolver) => {
+    resolve = resolver;
+  });
+  return { promise, resolve };
+}
+
+function cloneInFlightOutcome(outcome: InFlightOutcome): InFlightOutcome {
+  try {
+    return structuredClone(outcome);
+  } catch {
+    try {
+      return JSON.parse(JSON.stringify(outcome)) as InFlightOutcome;
+    } catch {
+      return { ...outcome };
+    }
+  }
 }
 
 function cloneExecutionResult<T>(result: ExecutionResult<T>): ExecutionResult<T> {
@@ -107,74 +156,106 @@ function describeError(error: unknown): string {
   return typeof error === "string" ? error : JSON.stringify(error);
 }
 
+function invalidFingerprintInput(capability: string, path: string, message: string): AgentAppKitError {
+  return Errors.invalidInput(capability, [{ path, message, keyword: "type" }]);
+}
+
 /**
  * 稳定序列化：对象键排序，保证语义相同的输入得到相同指纹。
- * 用于绑定幂等键与请求内容，防止同一键被复用于不同参数。
+ *
+ * 只接受 JSON 兼容数据（null / boolean / 有限数字 / 字符串 / 数组 / 纯对象），
+ * 拒绝 undefined、函数、Symbol、BigInt、Date、非纯对象、NaN / Infinity 与循环引用，
+ * 避免不同特殊值被序列化成相同表示或绕过指纹校验。
  */
-function stableStringify(value: unknown, seen = new WeakSet<object>()): string {
-  if (value === undefined) {
-    return "undefined";
-  }
+function stableStringify(
+  value: unknown,
+  capability: string,
+  path = "(root)",
+  seen = new WeakSet<object>()
+): string {
   if (value === null) {
     return "null";
   }
-  if (typeof value === "string") {
+  const type = typeof value;
+  if (type === "string") {
     return JSON.stringify(value);
   }
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? String(value) : `number:${String(value)}`;
+  if (type === "number") {
+    if (!Number.isFinite(value)) {
+      throw invalidFingerprintInput(capability, path, "幂等请求内容必须是 JSON 兼容数据（不支持 NaN / Infinity）");
+    }
+    return String(value);
   }
-  if (typeof value === "boolean") {
+  if (type === "boolean") {
     return value ? "true" : "false";
   }
-  if (typeof value === "bigint") {
-    return `bigint:${value.toString()}`;
+  if (type === "undefined") {
+    throw invalidFingerprintInput(capability, path, "幂等请求内容不能包含 undefined");
   }
-  if (typeof value === "function" || typeof value === "symbol") {
-    return `[${typeof value}]`;
-  }
-  if (value instanceof Date) {
-    return `date:${value.toISOString()}`;
+  if (type === "function" || type === "symbol" || type === "bigint") {
+    throw invalidFingerprintInput(capability, path, `幂等请求内容不能包含 ${type}`);
   }
   if (Array.isArray(value)) {
     if (seen.has(value)) {
-      return "[circular]";
+      throw invalidFingerprintInput(capability, path, "幂等请求内容不能包含循环引用");
     }
     seen.add(value);
-    const items = value.map((item) => stableStringify(item, seen));
+    const items = value.map((item, index) =>
+      stableStringify(
+        item,
+        capability,
+        path === "(root)" ? String(index) : `${path}.${index}`,
+        seen
+      )
+    );
     seen.delete(value);
     return `[${items.join(",")}]`;
   }
   if (typeof value === "object") {
+    if (value instanceof Date) {
+      throw invalidFingerprintInput(capability, path, "幂等请求内容不能包含 Date");
+    }
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw invalidFingerprintInput(capability, path, "幂等请求内容只能包含纯对象");
+    }
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      throw invalidFingerprintInput(capability, path, "幂等请求内容不能包含 Symbol 键");
+    }
     if (seen.has(value)) {
-      return "[circular]";
+      throw invalidFingerprintInput(capability, path, "幂等请求内容不能包含循环引用");
     }
     seen.add(value);
     const record = value as Record<string, unknown>;
     const entries = Object.keys(record)
       .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], seen)}`);
+      .map((key) => {
+        const childPath = path === "(root)" ? key : `${path}.${key}`;
+        return `${JSON.stringify(key)}:${stableStringify(record[key], capability, childPath, seen)}`;
+      });
     seen.delete(value);
     return `{${entries.join(",")}}`;
   }
-  return String(value);
+  throw invalidFingerprintInput(capability, path, "不支持的幂等请求数据类型");
 }
 
-/** 对请求内容取指纹；不把原始输入（可能含敏感字段）直接存入幂等仓库 */
-async function fingerprintInput(value: unknown): Promise<string> {
-  const canonical = stableStringify(value);
+/**
+ * 对请求内容取 SHA-256 指纹；不把原始输入（可能含敏感字段）直接存入幂等仓库。
+ * 环境不支持 WebCrypto 时拒绝启用幂等重放，不做非密码学降级。
+ */
+async function fingerprintInput(value: unknown, capability: string): Promise<string> {
   const subtle = globalThis.crypto?.subtle;
-  if (subtle) {
-    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(canonical));
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  if (!subtle) {
+    throw Errors.idempotencyUnavailable(capability);
   }
-  // 回退实现：环境不支持 WebCrypto 时使用 FNV-1a 64 位
-  let hash = 0xcbf29ce484222325n;
-  for (let index = 0; index < canonical.length; index += 1) {
-    hash ^= BigInt(canonical.charCodeAt(index));
-    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  const canonical = stableStringify(value, capability);
+  let digest: ArrayBuffer;
+  try {
+    digest = await subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  } catch {
+    throw Errors.idempotencyUnavailable(capability);
   }
-  return hash.toString(16).padStart(16, "0");
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /**
@@ -199,6 +280,8 @@ export class CapabilityExecutor {
   private readonly tracer: OperationTracer;
   private readonly state: StateAdapter | undefined;
   private readonly idempotencyStore: IdempotencyStore;
+  /** 进程内并发协调：同一幂等缓存键同时只允许一个 handler 执行 */
+  private readonly inFlight: Map<string, InFlightEntry>;
   private readonly idGenerator: () => string;
   private readonly clock: () => number;
 
@@ -209,6 +292,7 @@ export class CapabilityExecutor {
     this.tracer = options.tracer ?? new OperationTracer();
     this.state = options.state;
     this.idempotencyStore = options.idempotencyStore ?? new MemoryIdempotencyStore();
+    this.inFlight = inFlightMapFor(this.idempotencyStore);
     this.idGenerator = options.idGenerator ?? defaultIdGenerator;
     this.clock = options.clock ?? (() => Date.now());
   }
@@ -245,10 +329,11 @@ export class CapabilityExecutor {
     let before: unknown;
     let hasSnapshot = false;
     let changes: StateChange[] | undefined;
+    let leader: { key: string; resolve: (outcome: InFlightOutcome) => void } | undefined;
 
     try {
-      // 执行引擎使用内部定义（避免每次调用克隆 schema 导致校验编译缓存失效）
-      definition = this.registryRef.resolveForExecution(name, options.version);
+      // 执行引擎使用内部符号方法解析定义（避免每次调用克隆 schema 导致校验编译缓存失效）
+      definition = this.registryRef[RESOLVE_FOR_EXECUTION](name, options.version);
 
       const validation = this.validator.validate(definition.inputSchema, input === undefined ? {} : input);
       if (!validation.valid) {
@@ -262,25 +347,45 @@ export class CapabilityExecutor {
 
       const idempotencyKey = definition.idempotent ? this.idempotencyKeyOf(execContext) : undefined;
       const cacheKey = idempotencyKey ? this.cacheKey(definition, actor, idempotencyKey) : undefined;
-      const fingerprint = idempotencyKey ? await fingerprintInput(input) : undefined;
+      const fingerprint = idempotencyKey
+        ? await fingerprintInput(input === undefined ? {} : input, name)
+        : undefined;
 
-      let replayedResult: ExecutionResult | undefined;
+      let replayOutcome: InFlightOutcome | undefined;
       if (cacheKey && fingerprint) {
         const record = this.idempotencyStore.get(cacheKey);
         if (record) {
           if (record.fingerprint !== fingerprint) {
             throw Errors.idempotencyKeyReused(name);
           }
-          replayedResult = cloneExecutionResult(record.result);
+          replayOutcome = cloneInFlightOutcome({
+            status: record.result.status,
+            data: record.result.data,
+            error: record.result.error,
+            changes: record.result.changes
+          });
+        } else {
+          const existing = this.inFlight.get(cacheKey);
+          if (existing) {
+            if (existing.fingerprint !== fingerprint) {
+              throw Errors.idempotencyKeyReused(name);
+            }
+            // 并发等待：复用正在执行的那次请求结果，不重复调用 handler
+            replayOutcome = cloneInFlightOutcome(await existing.promise);
+          } else {
+            const deferred = createDeferred<InFlightOutcome>();
+            this.inFlight.set(cacheKey, { fingerprint, promise: deferred.promise });
+            leader = { key: cacheKey, resolve: deferred.resolve };
+          }
         }
       }
 
-      if (replayedResult) {
+      if (replayOutcome) {
         replayed = true;
-        status = replayedResult.status;
-        data = replayedResult.data;
-        error = replayedResult.error;
-        changes = replayedResult.changes;
+        status = replayOutcome.status;
+        data = replayOutcome.data;
+        error = replayOutcome.error;
+        changes = replayOutcome.changes;
       } else {
         this.assertStateVersion(execContext);
 
@@ -339,6 +444,12 @@ export class CapabilityExecutor {
         // handler 中途失败时也要留下已产生的污染痕迹，便于复盘
         changes = diffStates(before, this.state.snapshot());
       }
+    }
+
+    // 无论成功或失败都要唤醒并发等待者并移除 in-flight 标记，避免死锁
+    if (leader) {
+      leader.resolve(cloneInFlightOutcome({ status, data, error, changes }));
+      this.inFlight.delete(leader.key);
     }
 
     const durationMs = this.clock() - startedAtMs;
@@ -414,6 +525,6 @@ export class CapabilityExecutor {
     key: string
   ): string {
     // 键按能力 + 版本 + 调用者隔离，使用稳定序列化避免分隔符碰撞
-    return stableStringify([definition.name, definition.version, actor, key]);
+    return stableStringify([definition.name, definition.version, actor, key], definition.name);
   }
 }

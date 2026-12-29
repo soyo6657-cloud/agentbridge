@@ -1,4 +1,5 @@
 import { Errors } from "./errors";
+import { RESOLVE_FOR_EXECUTION } from "./internal";
 import type { CapabilityDefinition, CapabilityDescriptor } from "./types";
 
 export interface CapabilityRegistryOptions {
@@ -90,14 +91,14 @@ export class CapabilityRegistry {
 
   /** 取能力，不存在或版本不符时抛出带错误码的异常；返回隔离副本 */
   require(name: string, version?: string): CapabilityDefinition<unknown, unknown> {
-    return copyDefinition(this.resolveForExecution(name, version));
+    return copyDefinition(this[RESOLVE_FOR_EXECUTION](name, version));
   }
 
   /**
-   * @internal 仅供 CapabilityExecutor 使用：返回内部定义（含 handler 与内部 schema）。
-   * 外部调用者应使用 require() / describe() / list() 获取隔离副本。
+   * 内部符号方法：仅供 CapabilityExecutor 使用，返回内部定义（含 handler 与内部 schema）。
+   * 该符号不从包入口导出，普通调用方应使用 require() / describe() / list() 获取隔离副本。
    */
-  resolveForExecution(name: string, version?: string): CapabilityDefinition<unknown, unknown> {
+  [RESOLVE_FOR_EXECUTION](name: string, version?: string): CapabilityDefinition<unknown, unknown> {
     const current = this.active.get(name);
     if (!current) {
       throw Errors.capabilityNotFound(name);

@@ -86,11 +86,15 @@ CapabilityExecutor（本 SDK）
 - 必须有 `idempotencyKey`（由宿主生成，与业务意图绑定）。
 - **缓存读取在参数校验与权限检查之后**：未授权调用者即使知道幂等键也无法读取缓存结果。
 - **缓存键按能力 + 版本 + 调用者（`actor`）隔离**：不同调用者使用相同幂等键互不影响，不会互相重放结果。
-- **幂等键绑定请求内容指纹**：对输入做稳定序列化后取 SHA-256（不支持 WebCrypto 时回退 FNV-1a 64 位）；同一键用于不同输入时返回 `IDEMPOTENCY_KEY_REUSED`，不会重放旧结果，也不会执行 handler。
+- **幂等键绑定请求内容指纹**：对输入做稳定序列化后取 SHA-256；同一键用于不同输入时返回 `IDEMPOTENCY_KEY_REUSED`，不会重放旧结果，也不会执行 handler。
+- **不降级到非密码学哈希**：环境不支持 WebCrypto 时返回 `IDEMPOTENCY_UNAVAILABLE` 并拒绝执行，不会用 FNV-1a 等弱哈希代替。
+- **指纹输入限定为 JSON 兼容数据**：`undefined`、函数、Symbol、BigInt、Date、非纯对象、NaN / Infinity 与循环引用会被拒绝（`INVALID_INPUT`），避免不同特殊值序列化成相同表示。
+- **并发合并**：相同缓存键的并发请求通过 in-flight Promise 合并，只有一个 handler 执行；其余请求等待并复用结果（`replayed: true`）。若等待者指纹不同则直接返回 `IDEMPOTENCY_KEY_REUSED`。共享同一 `IdempotencyStore` 的多个执行引擎共享 in-flight 表。
+- **失败不缓存**：leader 失败时等待者共享同一失败结果，不重复执行 handler；失败结果不写入缓存，后续新请求可以重试。
 - 幂等仓库保存的是内容哈希而不是原始输入；结果读写都使用副本，调用方修改返回值不会污染缓存。
-- 只缓存成功结果；失败允许重试。
 - 非幂等能力即使带 `idempotencyKey` 也会重复执行。
 - 信任前提：`actor` 必须由可信宿主提供；如果 `actor` 可被调用方随意伪造，调用者隔离会失效。
+- 并发边界：in-flight 协调仅覆盖单进程内（含共享同一仓库实例的执行引擎）；多进程/多实例部署需要共享幂等仓库与分布式锁，当前未实现。
 
 ## 8. 状态一致性
 
@@ -104,7 +108,7 @@ CapabilityExecutor（本 SDK）
 - 建议在 schema 中设置 `additionalProperties: false`，避免 Agent 传入隐藏字段。
 - 校验失败不会调用 handler，也不会修改状态。
 - 业务规则（例如"至少提供一个修改字段"）仍在 handler 内检查，错误以 `HANDLER_ERROR` 返回。
-- 注册时会深拷贝 `inputSchema`；`list()` / `describe()` / `get()` / `require()` 返回隔离副本，外部修改返回对象不会影响内部校验行为。执行引擎内部使用注册时的 schema，保证 Ajv 编译缓存稳定。
+- 注册时会深拷贝 `inputSchema`；`list()` / `describe()` / `get()` / `require()` 返回隔离副本，外部修改返回对象不会影响内部校验行为。执行引擎通过包内符号 `RESOLVE_FOR_EXECUTION` 使用注册时的 schema，保证 Ajv 编译缓存稳定；该符号不从包入口导出，普通 API 使用者无法通过公开方法拿到内部定义。
 
 ## 10. 安全自检清单（接入新应用时）
 
@@ -112,6 +116,7 @@ CapabilityExecutor（本 SDK）
 - [ ] 破坏性能力是否要求人工确认？
 - [ ] 写能力是否设置了 `idempotent`，并实现了幂等键？
 - [ ] 幂等键是否由宿主生成并绑定到具体业务意图（而不是 Agent 可随意复用的固定值）？
+- [ ] 运行环境是否支持 WebCrypto（否则幂等请求会返回 `IDEMPOTENCY_UNAVAILABLE`）？
 - [ ] 是否有状态版本，并检查 `expectedStateVersion`？
 - [ ] 日志中是否可能出现密钥 / Token / 个人敏感信息？是否确认 `changes` 与错误详情也不会泄露？
 - [ ] 是否暴露了任意脚本执行入口？

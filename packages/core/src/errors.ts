@@ -120,6 +120,14 @@ export const Errors = {
     );
   },
 
+  idempotencyUnavailable(capability: string): AgentAppKitError {
+    return new AgentAppKitError(
+      "IDEMPOTENCY_UNAVAILABLE",
+      `能力 ${capability} 需要安全指纹但当前环境不支持 WebCrypto，拒绝启用幂等重放`,
+      { details: { capability } }
+    );
+  },
+
   handlerError(capability: string, cause: unknown): AgentAppKitError {
     return new AgentAppKitError("HANDLER_ERROR", `能力 ${capability} 执行失败：${describeCause(cause)}`, {
       details: { capability },

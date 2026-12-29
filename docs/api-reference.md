@@ -1,4 +1,4 @@
-# API 参考（v0.1.1）
+# API 参考（v0.1.2）
 
 所有包均为源码入口（`src/index.ts`），在 Node.js ≥ 20 下通过 `tsx` / `vitest` 运行。
 
@@ -76,7 +76,7 @@ interface ExecutionResult<T = unknown> {
 
 同名不同版本视为版本演进，后注册者成为活跃版本；`get(name, "旧版本")` 仍可取到旧定义。
 
-Schema 隔离：外部修改注册时的原始 schema、`list()` / `describe()` 返回的 schema 或 `get()` / `require()` 返回的副本，都不会影响内部校验行为。执行引擎使用内部方法 `resolveForExecution()`（标注 `@internal`），调用方不应直接依赖。
+Schema 隔离：外部修改注册时的原始 schema、`list()` / `describe()` 返回的 schema 或 `get()` / `require()` 返回的副本，都不会影响内部校验行为。执行引擎通过包内符号 `RESOLVE_FOR_EXECUTION`（定义在 `src/internal.ts`，不从 `index.ts` 导出）使用注册时的内部定义；普通 API 使用者没有公开方法可以直接拿到内部 schema。
 
 ### 1.3 SchemaValidator
 
@@ -115,14 +115,14 @@ await executor.execute<TOutput>(name, input, context, { version? });
 
 `executor.registry` 与 `executor.trace` 为只读访问器。
 
-执行顺序：能力查找 → 参数校验 → 权限检查 → 幂等重放检查 → 状态版本检查 → handler → 结果校验 → 追踪。
+执行顺序：能力查找 → 参数校验 → 权限检查 → 幂等重放检查（含 in-flight 等待）→ 状态版本检查 → handler → 结果校验 → 追踪。
 
-幂等仓库接口（v0.1.1 起）：
+幂等仓库接口（v0.1.1 起，v0.1.2 起指纹只使用 SHA-256）：
 
 ```ts
 interface IdempotencyRecord {
   result: ExecutionResult;
-  fingerprint: string; // 请求内容的 SHA-256 指纹（回退实现为 FNV-1a 64 位）
+  fingerprint: string; // 请求内容的 SHA-256 指纹
 }
 
 interface IdempotencyStore {
@@ -134,8 +134,12 @@ interface IdempotencyStore {
 
 - 缓存键由能力名、版本、调用者 `actor`、`idempotencyKey` 稳定序列化组成。
 - 同一键不同请求内容返回 `IDEMPOTENCY_KEY_REUSED`。
+- 请求内容必须是 JSON 兼容数据；`undefined`、函数、Symbol、BigInt、Date、非纯对象、NaN / Infinity、循环引用返回 `INVALID_INPUT`。
+- 环境不支持 WebCrypto 时返回 `IDEMPOTENCY_UNAVAILABLE`，不降级为非密码学哈希。
+- 并发相同幂等键请求通过 in-flight Promise 合并：leader 执行 handler，其余等待并复用结果（`replayed: true`）；等待者指纹不同返回 `IDEMPOTENCY_KEY_REUSED`。in-flight 表按 `IdempotencyStore` 实例共享（`WeakMap`）。
 - `MemoryIdempotencyStore` 读写均为深拷贝，且只保存指纹而不保存原始输入。
-- 失败结果不缓存；权限拒绝、参数错误、版本冲突不会写入缓存。
+- 失败结果不缓存；权限拒绝、参数错误、版本冲突不会写入缓存。leader 失败时并发等待者共享失败结果，后续新请求可重试。
+- 并发协调范围：单进程内（含共享同一仓库实例的多个执行引擎）；多进程/多实例需要共享仓库与分布式锁。
 
 ### 1.6 OperationTracer / TraceSink
 
@@ -184,6 +188,7 @@ error.toExecutionError();
 Errors.permissionDenied("write", ["read"]);
 Errors.stateConflict("版本冲突", { expected: 1, actual: 2 });
 Errors.idempotencyKeyReused("task.create"); // IDEMPOTENCY_KEY_REUSED
+Errors.idempotencyUnavailable("task.create"); // IDEMPOTENCY_UNAVAILABLE
 toAgentAppKitError(unknownError, capabilityName?);
 ```
 
@@ -312,4 +317,4 @@ await adapter.call({ capability, input, requestId?, actor?, permissions?, idempo
 
 ## 4. 稳定性说明
 
-v0.1.1 的公开 API 已覆盖上述内容；v0.2.1 计划加入构建产物与 npm 发布，届时会保证 `main` / `types` / `exports` 指向编译产物，源码入口的行为不变。
+v0.1.2 的公开 API 已覆盖上述内容；v0.2.1 计划加入构建产物与 npm 发布，届时会保证 `main` / `types` / `exports` 指向编译产物，源码入口的行为不变。
