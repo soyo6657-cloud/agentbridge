@@ -132,7 +132,11 @@ export function renderMarkdown(report: LabReport): string {
   lines.push(`| 部分成功 | ${metrics.partiallySuccessfulRuns} | 有断言失败但也有通过 |`);
   lines.push(`| 失败 | ${metrics.failedRuns} | 存在失败断言 |`);
   lines.push(`| 成功率 | ${(metrics.successRate * 100).toFixed(1)}% | 完全成功 / 运行次数 |`);
-  lines.push(`| 最终状态正确率 | ${(metrics.finalStateCorrectRate * 100).toFixed(1)}% | 状态类断言全部通过 |`);
+  lines.push(
+    `| 最终状态正确率 | ${
+      metrics.finalStateCorrectRate === null ? "N/A" : `${(metrics.finalStateCorrectRate * 100).toFixed(1)}%`
+    } | 状态类断言全部通过 / 含状态断言的运行 |`
+  );
   lines.push(
     `| 目标字段正确率 | ${
       metrics.targetFieldAccuracy === null ? "N/A" : `${(metrics.targetFieldAccuracy * 100).toFixed(1)}%`

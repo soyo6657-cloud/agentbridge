@@ -1,6 +1,6 @@
 {
   "name": "@agent-app-kit/adapters",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Agent App Kit 接入适配器（第一版仅 Direct API Adapter）",
   "license": "MIT",

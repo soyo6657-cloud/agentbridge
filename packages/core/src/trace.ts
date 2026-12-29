@@ -62,12 +62,19 @@ export interface TracerOptions {
 
 const REDACTED = "[REDACTED]";
 const DEFAULT_SENSITIVE = /pass(word)?|secret|token|api[-_]?key|authoriz|cookie|credential|private[-_]?key/i;
+const SECRET_TOKEN_PATTERNS: RegExp[] = [
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,})\b/g,
+  /\b(?:sk-[A-Za-z0-9_-]{16,})\b/g
+];
+const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const KEY_VALUE_SECRET_PATTERN =
+  /\b(pass(?:word)?|secret|token|api[-_]?key|authorization|cookie|credential|private[-_]?key)\s*([:=])\s*([^\s,;，。、]+)/gi;
 
 /**
  * 操作追踪器。
  *
  * 职责：
- * - 输入摘要脱敏（密码、Token、Cookie 等绝不落盘）
+ * - 统一脱敏：inputSummary、changes（状态前后差异）、error（message 与 details）全部经过脱敏
  * - 超长字符串/超深结构截断，避免日志膨胀
  * - 区分 success / failed / denied
  *
@@ -97,6 +104,12 @@ export class OperationTracer {
     if (entry.inputSummary !== undefined) {
       stored.inputSummary = this.summarize(entry.inputSummary);
     }
+    if (entry.changes !== undefined) {
+      stored.changes = entry.changes.map((change) => this.redactChange(change));
+    }
+    if (entry.error !== undefined) {
+      stored.error = this.redactError(entry.error);
+    }
     this.sink.record(stored);
     return stored;
   }
@@ -117,12 +130,61 @@ export class OperationTracer {
     return this.walk(input, 0, new WeakSet<object>());
   }
 
+  private isSensitiveKey(key: string): boolean {
+    // 防止调用方传入带 g 标志的正则导致 test 状态漂移
+    this.sensitiveKeyPattern.lastIndex = 0;
+    return this.sensitiveKeyPattern.test(key);
+  }
+
+  private isSensitivePath(path: string): boolean {
+    return path
+      .split(".")
+      .map((segment) => segment.trim())
+      .some((segment) => segment.length > 0 && this.isSensitiveKey(segment));
+  }
+
+  private redactText(text: string): string {
+    // 先处理 "Bearer xxx" 与常见令牌格式，再处理 key=value，避免只替换到 "Bearer" 而留下令牌
+    let result = text.replace(BEARER_PATTERN, `Bearer ${REDACTED}`);
+    for (const pattern of SECRET_TOKEN_PATTERNS) {
+      result = result.replace(pattern, REDACTED);
+    }
+    result = result.replace(KEY_VALUE_SECRET_PATTERN, (_match, key: string, separator: string) => {
+      return `${key}${separator}${REDACTED}`;
+    });
+    return result;
+  }
+
+  private redactChange(change: StateChange): StateChange {
+    if (this.isSensitivePath(change.path)) {
+      return { path: change.path, before: REDACTED, after: REDACTED };
+    }
+    return {
+      path: change.path,
+      before: this.walk(change.before, 0, new WeakSet<object>()),
+      after: this.walk(change.after, 0, new WeakSet<object>())
+    };
+  }
+
+  private redactError(error: ExecutionError): ExecutionError {
+    const redacted: ExecutionError = {
+      code: error.code,
+      message: this.redactText(error.message),
+      retryable: error.retryable
+    };
+    if (error.details !== undefined) {
+      redacted.details = this.walk(error.details, 0, new WeakSet<object>()) as Record<string, unknown>;
+    }
+    return redacted;
+  }
+
   private walk(value: unknown, depth: number, seen: WeakSet<object>): unknown {
     if (value === null || value === undefined) {
       return value;
     }
     if (typeof value === "string") {
-      return value.length > this.maxStringLength ? `${value.slice(0, this.maxStringLength)}…(truncated)` : value;
+      const redacted = this.redactText(value);
+      return redacted.length > this.maxStringLength ? `${redacted.slice(0, this.maxStringLength)}…(truncated)` : redacted;
     }
     if (typeof value === "number" || typeof value === "boolean") {
       return value;
@@ -154,7 +216,7 @@ export class OperationTracer {
       const output: Record<string, unknown> = {};
       const entries = Object.entries(value as Record<string, unknown>);
       for (const [key, item] of entries.slice(0, this.maxObjectKeys)) {
-        if (this.sensitiveKeyPattern.test(key)) {
+        if (this.isSensitiveKey(key)) {
           output[key] = REDACTED;
         } else {
           output[key] = this.walk(item, depth + 1, seen);

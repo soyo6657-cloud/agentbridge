@@ -58,10 +58,17 @@ CapabilityExecutor（本 SDK）
 
 ## 5. 日志与隐私
 
-1. `OperationTracer` 对键名命中 `pass(password)?|secret|token|api[-_]?key|authoriz|cookie|credential|private[-_]?key` 的字段替换为 `[REDACTED]`。
-2. 超长字符串默认截断到 200 字符；对象深度默认 6 层；数组默认 50 项。
-3. 默认不落盘；如需持久化，请实现 `TraceSink` 并确认存储位置符合数据合规要求。
-4. 测试数据必须是虚构数据。本仓库所有示例任务、简历、用户均为虚构。
+`OperationTracer` 对追踪记录的所有用户数据字段做统一脱敏，而不是只处理输入：
+
+1. **字段名脱敏**：键名命中 `pass(password)?|secret|token|api[-_]?key|authoriz|cookie|credential|private[-_]?key` 时，值替换为 `[REDACTED]`。`inputSummary`、`changes` 的值、`error.details` 都走同一套规则。
+2. **敏感路径脱敏**：`changes[].path` 的任意一段命中敏感字段名（如 `user.password`、`tasks.0.token`）时，`before` 与 `after` 整体替换为 `[REDACTED]`。
+3. **文本脱敏**：`error.message` 以及任意字符串值会替换常见凭据格式：`Bearer ...`、`ghp_/gho_/ghu_/ghs_/ghr_...`、`sk-...`、`password=...`、`token=...`、`api_key=...` 等。
+4. 超长字符串默认截断到 200 字符；对象深度默认 6 层；数组默认 50 项。
+5. 记录时会生成新对象并深拷贝；调用方后续修改原始 `changes` / `error` 不会影响已存追踪。
+6. 默认不落盘；如需持久化，请实现 `TraceSink` 并确认存储位置符合数据合规要求。
+7. 测试数据必须是虚构数据。本仓库所有示例任务、简历、用户均为虚构。
+
+注意：文本脱敏只能覆盖常见模式，不能保证识别任意自定义敏感格式；最稳妥的做法是不要将敏感字段放入输入、错误消息或状态差异中，或在应用侧自行避免记录。
 
 ## 6. 破坏性操作
 
@@ -77,8 +84,13 @@ CapabilityExecutor（本 SDK）
 
 - 只有 `idempotent: true` 的能力才启用重放。
 - 必须有 `idempotencyKey`（由宿主生成，与业务意图绑定）。
+- **缓存读取在参数校验与权限检查之后**：未授权调用者即使知道幂等键也无法读取缓存结果。
+- **缓存键按能力 + 版本 + 调用者（`actor`）隔离**：不同调用者使用相同幂等键互不影响，不会互相重放结果。
+- **幂等键绑定请求内容指纹**：对输入做稳定序列化后取 SHA-256（不支持 WebCrypto 时回退 FNV-1a 64 位）；同一键用于不同输入时返回 `IDEMPOTENCY_KEY_REUSED`，不会重放旧结果，也不会执行 handler。
+- 幂等仓库保存的是内容哈希而不是原始输入；结果读写都使用副本，调用方修改返回值不会污染缓存。
 - 只缓存成功结果；失败允许重试。
 - 非幂等能力即使带 `idempotencyKey` 也会重复执行。
+- 信任前提：`actor` 必须由可信宿主提供；如果 `actor` 可被调用方随意伪造，调用者隔离会失效。
 
 ## 8. 状态一致性
 
@@ -86,19 +98,21 @@ CapabilityExecutor（本 SDK）
 - 业务层也可以主动抛 `STATE_CONFLICT`（例如单个实体的版本号）。
 - 冲突是可重试错误：调用方应重新读取最新状态后再提交。
 
-## 9. 输入校验
+## 9. 输入校验与 Schema 隔离
 
 - 所有能力必须提供 `inputSchema`（JSON Schema）。
 - 建议在 schema 中设置 `additionalProperties: false`，避免 Agent 传入隐藏字段。
 - 校验失败不会调用 handler，也不会修改状态。
 - 业务规则（例如"至少提供一个修改字段"）仍在 handler 内检查，错误以 `HANDLER_ERROR` 返回。
+- 注册时会深拷贝 `inputSchema`；`list()` / `describe()` / `get()` / `require()` 返回隔离副本，外部修改返回对象不会影响内部校验行为。执行引擎内部使用注册时的 schema，保证 Ajv 编译缓存稳定。
 
 ## 10. 安全自检清单（接入新应用时）
 
 - [ ] 权限上下文是否由宿主注入，而不是来自请求参数？
 - [ ] 破坏性能力是否要求人工确认？
 - [ ] 写能力是否设置了 `idempotent`，并实现了幂等键？
+- [ ] 幂等键是否由宿主生成并绑定到具体业务意图（而不是 Agent 可随意复用的固定值）？
 - [ ] 是否有状态版本，并检查 `expectedStateVersion`？
-- [ ] 日志中是否可能出现密钥 / Token / 个人敏感信息？
+- [ ] 日志中是否可能出现密钥 / Token / 个人敏感信息？是否确认 `changes` 与错误详情也不会泄露？
 - [ ] 是否暴露了任意脚本执行入口？
 - [ ] 浏览器场景是否额外做了同源 / CSP / 调用方白名单？

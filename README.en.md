@@ -4,7 +4,7 @@
 
 Agent App Kit helps developers expose their application's business capabilities to AI agents in a structured, permission-aware, verifiable way — and then independently verify that the agent actually completed the business operation.
 
-- Version: `v0.1.0` (source-first, not published to npm yet)
+- Version: `v0.1.1` (source-first, not published to npm yet)
 - Language: TypeScript, Node.js ≥ 20
 - License: MIT
 
@@ -33,7 +33,7 @@ git clone <repo> agentbridge
 cd agentbridge
 pnpm install
 pnpm typecheck
-pnpm test      # 101 tests
+pnpm test      # 114 tests (including security regression)
 pnpm demo      # example task-manager app
 pnpm lab       # 8 reliability scenarios -> reports/report.json + report.md
 ```
@@ -75,10 +75,18 @@ const result = await executor.execute(
 
 This is fixed by tests in `tests/e2e.test.ts`.
 
+## Security hardening (v0.1.1)
+
+- Idempotency cache lookup happens **after** input validation and permission checks.
+- Idempotency keys are scoped by capability + version + actor and bound to a request-content fingerprint (SHA-256); reusing a key with different input returns `IDEMPOTENCY_KEY_REUSED`.
+- Operation traces redact `inputSummary`, `changes` (including nested sensitive fields), and `error` message/details.
+- Exported capability descriptors and `get()` / `require()` return isolated schema copies; external mutation cannot affect validation.
+- `finalStateCorrectRate` is computed only over runs that contain state assertions, and is `null` when there are no such runs.
+
 ## Honest limitations
 
 - Source-first packages: no `dist/` build or npm publish yet.
-- No real LLM in v0.1 — deterministic scripted agent only. The report never claims "LLM success rate".
+- No real LLM in v0.1.x — deterministic scripted agent only. The report never claims "LLM success rate".
 - Only the Direct API adapter exists; WebMCP / MCP adapters are intentionally not written before their APIs are verified.
 - Exported PDF content cannot be asserted automatically (the reference app prints via `window.print()`).
 - Permissions are in-process checks supplied by a trusted host; this is not server-side authorization.

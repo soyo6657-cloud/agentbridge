@@ -8,10 +8,10 @@
 
 让开发者能以统一、结构化、可验证的方式把应用内部的业务能力暴露给 Agent，并用一套独立的测试框架证明：Agent 最终**真的**完成了正确的业务操作。
 
-- 版本：`v0.1.0`（源码优先，尚未发布 npm 包）
+- 版本：`v0.1.1`（源码优先，尚未发布 npm 包）
 - 语言：TypeScript（Node.js ≥ 20）
 - 许可证：MIT
-- 状态：可运行、可测试、可复现；尚未接入真实大模型（见[当前限制](#当前限制)）
+- 状态：可运行、可测试、可复现；已完成安全与可靠性加固；尚未接入真实大模型（见[当前限制](#当前限制)）
 
 ---
 
@@ -47,11 +47,11 @@ Agent App Kit 由两部分组成：
 | `name` / `version` / `description` | 让 Agent 能发现和理解 |
 | `inputSchema` | JSON Schema（Ajv）校验参数，非法参数不会触达业务代码 |
 | `permission` | `read / write / destructive / export` 四级权限 |
-| `idempotent` + `idempotencyKey` | 明确的重复请求策略 |
+| `idempotent` + `idempotencyKey` | 明确的重复请求策略；键按调用者隔离并绑定请求内容指纹 |
 | `handler` | 应用自己的业务逻辑（SDK 不碰业务数据） |
 | `verifyResult` | 可选的业务结果校验，防止「返回成功但结果不对」 |
 
-执行引擎统一负责：能力查找 → 幂等重放 → 参数校验 → 权限检查 → 状态版本检查 → 执行 → 前后差异 → 结果校验 → 操作追踪 → 返回标准化结果。
+执行引擎统一负责：能力查找 → 参数校验 → 权限检查 → 幂等重放检查 → 状态版本检查 → 执行 → 前后差异 → 结果校验 → 操作追踪 → 返回标准化结果。
 
 **B. Agent Reliability Lab（可靠性实验框架，`packages/reliability`）**
 
@@ -140,10 +140,11 @@ Core 与 Reliability 没有任何循环依赖：Reliability 只依赖 Core 的�
 ```text
 收到调用
   ├─ 能力不存在            → CAPABILITY_NOT_FOUND（failed）
-  ├─ 命中幂等键            → 返回缓存结果，replayed = true
   ├─ 参数校验失败          → INVALID_INPUT（failed），handler 不执行
   ├─ 权限不足              → PERMISSION_DENIED（denied），handler 不执行
   ├─ 破坏性操作未确认      → DESTRUCTIVE_CONFIRMATION_REQUIRED（denied）
+  ├─ 命中幂等键且内容一致  → 返回缓存结果，replayed = true
+  ├─ 命中幂等键但内容不同  → IDEMPOTENCY_KEY_REUSED（failed），不重放
   ├─ 状态版本冲突          → STATE_CONFLICT（failed，retryable = true）
   ├─ handler 抛异常        → HANDLER_ERROR（保留 message 与 cause）
   ├─ 结果校验失败          → RESULT_VALIDATION_FAILED（failed）
@@ -154,6 +155,9 @@ Core 与 Reliability 没有任何循环依赖：Reliability 只依赖 Core 的�
 
 - `denied` 与 `failed` 是两个状态，权限拒绝不会被伪装成业务失败。
 - 任何异常都会转成带错误码的结构化结果，不会吞掉。
+- 权限检查先于幂等缓存读取；幂等键按「能力 + 版本 + 调用者」隔离并绑定请求内容指纹，未授权调用者拿不到缓存结果，同一键不同参数会被拒绝。
+- 追踪记录统一脱敏：输入摘要、状态前后差异、错误 message 与 details 都经过脱敏。
+- 能力描述导出（`list()` / `describe()`）与 `get()` / `require()` 返回隔离副本，外部修改不会影响内部校验 schema。
 - 前后差异由 SDK 计算，但**验证时不会使用它**（它由被测方产出）。
 
 ### 可靠性验证
@@ -175,7 +179,7 @@ cd agentbridge
 pnpm install
 
 pnpm typecheck     # TypeScript 类型检查（含全部包、示例、测试）
-pnpm test          # 101 个用例：单元 + 集成 + 端到端
+pnpm test          # 114 个用例：单元 + 集成 + 端到端（含安全回归）
 pnpm demo          # 运行示例应用（不经过 Agent）
 pnpm lab           # 跑 8 个可靠性场景并生成 reports/
 pnpm verify        # typecheck + test + lab 一次跑完
@@ -307,10 +311,10 @@ agentbridge/
 ├── packages/
 │   ├── core/                    # 能力层 SDK
 │   │   ├── src/{registry,validator,executor,permission,trace,state,errors,types,index}.ts
-│   │   └── test/                # 50 个单元测试
+│   │   └── test/                # 62 个单元测试（含安全回归）
 │   ├── reliability/             # 可靠性实验框架
 │   │   ├── src/{scenario,runner,assertion,metrics,reporter,agent,app,index}.ts
-│   │   └── test/                # 26 个单元测试
+│   │   └── test/                # 27 个单元测试
 │   └── adapters/                # Direct API Adapter + 后续适配器目录
 ├── examples/task-manager/       # 独立示例应用（任务管理）
 ├── scenarios/                   # 8 个场景 JSON
@@ -324,24 +328,25 @@ agentbridge/
 
 ## 当前限制
 
-1. **源码优先，未提供 dist 产物**：包入口指向 `src/index.ts`，运行时依赖 `tsx` / `vitest`。npm 发布（含 tsc 构建、`exports` 条件、`.d.ts`）在路线图 v0.2。
-2. **未接入真实大模型**：第一版全部是固定脚本代理，用于验证能力层与验证框架本身。报告中没有"大模型成功率"。
+1. **源码优先，未提供 dist 产物**：包入口指向 `src/index.ts`，运行时依赖 `tsx` / `vitest`。npm 发布（含 tsc 构建、`exports` 条件、`.d.ts`）在路线图 v0.2.1。
+2. **未接入真实大模型**：当前全部是固定脚本代理，用于验证能力层与验证框架本身。报告中没有"大模型成功率"。
 3. **只实现了 Direct API Adapter**：WebMCP / MCP 适配器未实现，避免按未验证的 API 编码。
 4. **导出内容无法断言**：PDF 等导出产物在当前参考实现里走浏览器打印，没有程序化读回通道，所以不支持"导出文件包含最新数据"的自动验证。
 5. **权限是进程内检查**：`permissions` 必须由可信宿主注入；它不是服务端鉴权方案，也不能阻止能任意执行代码的调用方。见 [docs/security.md](docs/security.md)。
 6. **未做真实并发**：状态冲突通过版本号串行验证，没有引入多线程/多进程竞争。
-7. **只有 1 个示例应用**：通用性需要第二个应用来证明（路线图 v0.5）。
+7. **只有 1 个示例应用**：通用性需要第二个应用来证明（路线图 v0.2）。
 
 ## 路线图
 
 | 阶段 | 内容 |
 | --- | --- |
-| v0.1（当前） | Core SDK + Reliability Lab + Demo + 8 场景 + CI |
-| v0.2 | 构建产物与包发布、OpenAPI 导出、能力描述导出 |
-| v0.3 | MCP 适配器（基于官方 SDK 实测） |
-| v0.4 | WebMCP 实验适配 + Playwright 对照组跑通 |
-| v0.5 | 第二个独立应用接入（验证通用性）+ 真实 LLM Agent Harness |
-| v0.6 | 实验报告与 GO / RE-SCOPE / NO-GO 结论 |
+| v0.1.0 | Core SDK + Reliability Lab + Demo + 8 场景 + CI |
+| v0.1.1（当前） | 安全与可靠性加固：幂等缓存隔离、统一脱敏、Schema 隔离、指标口径、安全回归测试 |
+| v0.2 | 第二个独立应用接入（个人知识库或库存管理），验证 Core 与具体应用解耦 |
+| v0.2.1 | 构建产物与包发布、OpenAPI / 能力描述导出 |
+| v0.3 | 真实 Agent Harness（先接一个真实 Agent，观察模糊任务与异常恢复） |
+| v0.4 | 协议适配与四方对照实验（MCP / WebMCP / Playwright / 页见 Qingjian API） |
+| v0.5 | 实验报告与 GO / RE-SCOPE / NO-GO 结论 |
 
 详见 [docs/roadmap.md](docs/roadmap.md)。
 

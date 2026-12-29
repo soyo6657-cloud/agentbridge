@@ -112,6 +112,14 @@ export const Errors = {
     return new AgentAppKitError("STATE_CONFLICT", message, { retryable: true, details });
   },
 
+  idempotencyKeyReused(capability: string): AgentAppKitError {
+    return new AgentAppKitError(
+      "IDEMPOTENCY_KEY_REUSED",
+      `能力 ${capability} 的幂等键已绑定到其他请求内容，拒绝错误重放`,
+      { details: { capability } }
+    );
+  },
+
   handlerError(capability: string, cause: unknown): AgentAppKitError {
     return new AgentAppKitError("HANDLER_ERROR", `能力 ${capability} 执行失败：${describeCause(cause)}`, {
       details: { capability },

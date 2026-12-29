@@ -9,6 +9,23 @@ export interface CapabilityRegistryOptions {
   allowOverride?: boolean;
 }
 
+function cloneValue<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return JSON.parse(JSON.stringify(value)) as T;
+  }
+}
+
+function copyDefinition(
+  definition: CapabilityDefinition<unknown, unknown>
+): CapabilityDefinition<unknown, unknown> {
+  return {
+    ...definition,
+    inputSchema: cloneValue(definition.inputSchema)
+  };
+}
+
 function descriptorOf(definition: CapabilityDefinition<unknown, unknown>): CapabilityDescriptor {
   return {
     name: definition.name,
@@ -16,7 +33,8 @@ function descriptorOf(definition: CapabilityDefinition<unknown, unknown>): Capab
     description: definition.description,
     permission: definition.permission,
     idempotent: definition.idempotent,
-    inputSchema: definition.inputSchema
+    // 深拷贝：外部修改返回的描述对象不会影响内部 schema 与后续校验
+    inputSchema: cloneValue(definition.inputSchema)
   };
 }
 
@@ -42,7 +60,11 @@ export class CapabilityRegistry {
     if (versions.has(definition.version) && !this.allowOverride) {
       throw Errors.duplicateCapability(definition.name, definition.version);
     }
-    const normalized = definition as unknown as CapabilityDefinition<unknown, unknown>;
+    const normalized: CapabilityDefinition<unknown, unknown> = {
+      ...(definition as unknown as CapabilityDefinition<unknown, unknown>),
+      // 注册时深拷贝 schema：调用方后续修改原始定义不会影响内部校验
+      inputSchema: cloneValue(definition.inputSchema)
+    };
     versions.set(definition.version, normalized);
     this.versions.set(definition.name, versions);
     this.active.set(definition.name, normalized);
@@ -52,21 +74,30 @@ export class CapabilityRegistry {
   replace<TInput, TOutput>(definition: CapabilityDefinition<TInput, TOutput>): void {
     this.assertDefinition(definition);
     const versions = this.versions.get(definition.name) ?? new Map<string, CapabilityDefinition<unknown, unknown>>();
-    const normalized = definition as unknown as CapabilityDefinition<unknown, unknown>;
+    const normalized: CapabilityDefinition<unknown, unknown> = {
+      ...(definition as unknown as CapabilityDefinition<unknown, unknown>),
+      inputSchema: cloneValue(definition.inputSchema)
+    };
     versions.set(definition.version, normalized);
     this.versions.set(definition.name, versions);
     this.active.set(definition.name, normalized);
   }
 
   get(name: string, version?: string): CapabilityDefinition<unknown, unknown> | undefined {
-    if (version === undefined) {
-      return this.active.get(name);
-    }
-    return this.versions.get(name)?.get(version);
+    const definition = this.lookup(name, version);
+    return definition ? copyDefinition(definition) : undefined;
   }
 
-  /** 取能力，不存在或版本不符时抛出带错误码的异常 */
+  /** 取能力，不存在或版本不符时抛出带错误码的异常；返回隔离副本 */
   require(name: string, version?: string): CapabilityDefinition<unknown, unknown> {
+    return copyDefinition(this.resolveForExecution(name, version));
+  }
+
+  /**
+   * @internal 仅供 CapabilityExecutor 使用：返回内部定义（含 handler 与内部 schema）。
+   * 外部调用者应使用 require() / describe() / list() 获取隔离副本。
+   */
+  resolveForExecution(name: string, version?: string): CapabilityDefinition<unknown, unknown> {
     const current = this.active.get(name);
     if (!current) {
       throw Errors.capabilityNotFound(name);
@@ -79,6 +110,13 @@ export class CapabilityRegistry {
       throw Errors.capabilityVersionMismatch(name, version, current.version);
     }
     return exact;
+  }
+
+  private lookup(name: string, version?: string): CapabilityDefinition<unknown, unknown> | undefined {
+    if (version === undefined) {
+      return this.active.get(name);
+    }
+    return this.versions.get(name)?.get(version);
   }
 
   has(name: string): boolean {

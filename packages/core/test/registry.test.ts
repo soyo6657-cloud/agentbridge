@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CapabilityRegistry, Errors } from "../src/index";
+import { CapabilityRegistry, Errors, SchemaValidator } from "../src/index";
 import type { CapabilityDefinition } from "../src/index";
 
 function taskCapability(overrides: Partial<CapabilityDefinition> = {}): CapabilityDefinition {
@@ -94,5 +94,68 @@ describe("CapabilityRegistry", () => {
   it("错误工厂返回稳定错误码", () => {
     expect(Errors.permissionDenied("write", ["read"]).code).toBe("PERMISSION_DENIED");
     expect(Errors.stateConflict("冲突").retryable).toBe(true);
+    expect(Errors.idempotencyKeyReused("task.create").code).toBe("IDEMPOTENCY_KEY_REUSED");
+  });
+
+  it("注册后修改原始 schema 不影响内部校验", () => {
+    const registry = new CapabilityRegistry();
+    const schema: Record<string, unknown> = {
+      type: "object",
+      required: ["title"],
+      additionalProperties: false,
+      properties: { title: { type: "string" } }
+    };
+    registry.register(taskCapability({ inputSchema: schema }));
+
+    const properties = schema.properties as { title: { type: string } };
+    properties.title.type = "number";
+    (schema as { required: string[] }).required = [];
+
+    const validator = new SchemaValidator();
+    const exported = registry.describe("task.list");
+    expect(exported).toBeDefined();
+    expect(validator.validate(exported!.inputSchema, { title: "合法文本" }).valid).toBe(true);
+    expect(validator.validate(exported!.inputSchema, { title: 123 }).valid).toBe(false);
+  });
+
+  it("修改 list() / describe() / require() 返回的 schema 不影响后续校验", () => {
+    const registry = new CapabilityRegistry();
+    registry.register(
+      taskCapability({
+        inputSchema: {
+          type: "object",
+          required: ["title"],
+          additionalProperties: false,
+          properties: { title: { type: "string" } }
+        }
+      })
+    );
+
+    const fromList = registry.list()[0]!;
+    const listSchema = fromList.inputSchema as { properties: { title: { type: string } } };
+    listSchema.properties.title.type = "number";
+
+    const fromDescribe = registry.describe("task.list")!;
+    const describeSchema = fromDescribe.inputSchema as { properties: { title: { type: string } } };
+    describeSchema.properties.title.type = "boolean";
+
+    const fromRequire = registry.require("task.list");
+    const requireSchema = fromRequire.inputSchema as { properties: { title: { type: string } } };
+    requireSchema.properties.title.type = "number";
+
+    const fresh = registry.describe("task.list")!;
+    const validator = new SchemaValidator();
+    expect(validator.validate(fresh.inputSchema, { title: "合法文本" }).valid).toBe(true);
+    expect(validator.validate(fresh.inputSchema, { title: 123 }).valid).toBe(false);
+    expect(validator.validate(fresh.inputSchema, { title: true }).valid).toBe(false);
+  });
+
+  it("require() 返回隔离副本，修改副本不会影响能力本身", () => {
+    const registry = new CapabilityRegistry();
+    registry.register(taskCapability());
+    const copy = registry.require("task.list");
+    copy.description = "被外部修改";
+
+    expect(registry.describe("task.list")?.description).toBe("列出任务");
   });
 });

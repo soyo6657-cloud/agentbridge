@@ -357,6 +357,135 @@ describe("CapabilityExecutor", () => {
     expect(updateCalls).toHaveLength(2);
   });
 
+  it("未授权调用者不能通过相同幂等键读取缓存结果", async () => {
+    const { executor, createCalls, tracer } = setup();
+    const authorized = context({
+      actor: "agent:authorized",
+      requestId: "req-authorized",
+      idempotencyKey: "shared-key"
+    });
+    const first = await executor.execute("task.create", { id: "t2", title: "新任务" }, authorized);
+    expect(first.success).toBe(true);
+
+    const denied = await executor.execute(
+      "task.create",
+      { id: "t2", title: "新任务" },
+      context({
+        actor: "agent:readonly",
+        permissions: ["read"],
+        requestId: "req-readonly",
+        idempotencyKey: "shared-key"
+      })
+    );
+
+    expect(denied.status).toBe("denied");
+    expect(denied.error?.code).toBe("PERMISSION_DENIED");
+    expect(denied.replayed).toBe(false);
+    expect(denied.data).toBeUndefined();
+    expect(createCalls).toHaveLength(1);
+
+    const trace = tracer.list();
+    expect(trace[trace.length - 1]).toMatchObject({
+      actor: "agent:readonly",
+      status: "denied",
+      replayed: false
+    });
+  });
+
+  it("同一幂等键不同参数不会错误重放，返回 IDEMPOTENCY_KEY_REUSED", async () => {
+    const { executor, createCalls, getState } = setup();
+    const ctx = context({ idempotencyKey: "create-key" });
+
+    const first = await executor.execute("task.create", { id: "t2", title: "任务 A" }, ctx);
+    expect(first.success).toBe(true);
+
+    const conflict = await executor.execute("task.create", { id: "t3", title: "任务 B" }, ctx);
+
+    expect(conflict.success).toBe(false);
+    expect(conflict.status).toBe("failed");
+    expect(conflict.error?.code).toBe("IDEMPOTENCY_KEY_REUSED");
+    expect(conflict.replayed).toBe(false);
+    expect(conflict.data).toBeUndefined();
+    expect(createCalls).toEqual(["t2"]);
+    expect(getState().tasks.some((task) => task.id === "t3")).toBe(false);
+  });
+
+  it("幂等键按调用者隔离：不同调用者使用相同键互不影响", async () => {
+    const { executor, createCalls, getState } = setup();
+
+    const first = await executor.execute(
+      "task.create",
+      { id: "t2", title: "A 的任务" },
+      context({ actor: "agent:a", idempotencyKey: "same-key" })
+    );
+    const second = await executor.execute(
+      "task.create",
+      { id: "t3", title: "B 的任务" },
+      context({ actor: "agent:b", idempotencyKey: "same-key" })
+    );
+
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(true);
+    expect(second.replayed).toBe(false);
+    expect(createCalls).toEqual(["t2", "t3"]);
+    expect(getState().tasks.map((task) => task.id)).toContain("t3");
+  });
+
+  it("同一幂等键的相同参数即使字段顺序不同也能安全重放", async () => {
+    const { executor, createCalls } = setup();
+    const ctx = context({ idempotencyKey: "ordered-key" });
+
+    const first = await executor.execute("task.create", { id: "t2", title: "新任务" }, ctx);
+    const second = await executor.execute("task.create", { title: "新任务", id: "t2" }, ctx);
+
+    expect(first.replayed).toBe(false);
+    expect(second.success).toBe(true);
+    expect(second.replayed).toBe(true);
+    expect(createCalls).toHaveLength(1);
+  });
+
+  it("调用方修改首次返回结果不会污染幂等缓存", async () => {
+    const { executor } = setup();
+    const ctx = context({ idempotencyKey: "mutate-key" });
+
+    const first = await executor.execute<{ task: { id: string; title: string } }>(
+      "task.create",
+      { id: "t2", title: "新任务" },
+      ctx
+    );
+    expect(first.success).toBe(true);
+    if (first.data) {
+      first.data.task.title = "被调用方篡改";
+    }
+
+    const second = await executor.execute<{ task: { id: string; title: string } }>(
+      "task.create",
+      { id: "t2", title: "新任务" },
+      ctx
+    );
+    expect(second.replayed).toBe(true);
+    expect(second.data?.task.title).toBe("新任务");
+  });
+
+  it("权限拒绝不会写入幂等缓存，授权后同一键可正常执行", async () => {
+    const { executor, createCalls } = setup();
+    const denied = await executor.execute(
+      "task.create",
+      { id: "t2", title: "新任务" },
+      context({ permissions: ["read"], idempotencyKey: "retry-after-denied" })
+    );
+    expect(denied.status).toBe("denied");
+
+    const allowed = await executor.execute(
+      "task.create",
+      { id: "t2", title: "新任务" },
+      context({ idempotencyKey: "retry-after-denied" })
+    );
+    expect(allowed.success).toBe(true);
+    expect(allowed.replayed).toBe(false);
+    expect(createCalls).toHaveLength(1);
+  });
+
   it("追踪记录中的敏感输入被脱敏", async () => {
     const { executor, tracer } = setup();
     await executor.execute("debug.echo", { password: "secret", title: "ok" }, context());

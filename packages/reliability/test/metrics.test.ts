@@ -103,12 +103,26 @@ describe("computeMetrics", () => {
     expect(metrics.successRate).toBe(0.75);
   });
 
-  it("最终状态正确率只统计状态类断言", () => {
+  it("最终状态正确率只统计具备状态类断言的运行", () => {
     const metrics = computeMetrics(records);
-    // 第 4 条只有 permissionDenied（非状态类），不计入分母
-    expect(metrics.finalStateCorrectRate).toBe(0.5);
+    // 第 4 条只有 permissionDenied（非状态类），不计入分母；分母为 3，分子为 2
+    expect(metrics.finalStateCorrectRate).toBe(0.6667);
     expect(metrics.targetFieldAccuracy).toBe(1);
     expect(metrics.unexpectedMutationRate).toBe(0.5);
+  });
+
+  it("没有状态断言样本时最终状态正确率为 null", () => {
+    const metrics = computeMetrics([
+      record({
+        assertionResults: [assertion({ type: "permissionDenied", passed: true })],
+        tags: ["permission"]
+      }),
+      record({
+        assertionResults: [assertion({ type: "operationCount", passed: true })],
+        tags: ["invalid-input"]
+      })
+    ]);
+    expect(metrics.finalStateCorrectRate).toBeNull();
   });
 
   it("参数错误拦截率与权限拦截率需要状态未变化", () => {
@@ -144,7 +158,7 @@ describe("computeMetrics", () => {
     const metrics = computeMetrics([]);
     expect(metrics.totalRuns).toBe(0);
     expect(metrics.successRate).toBe(0);
-    expect(metrics.finalStateCorrectRate).toBe(0);
+    expect(metrics.finalStateCorrectRate).toBeNull();
     expect(metrics.targetFieldAccuracy).toBeNull();
     expect(metrics.avgDurationMs).toBe(0);
   });

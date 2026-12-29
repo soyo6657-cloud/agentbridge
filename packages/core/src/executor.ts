@@ -13,41 +13,64 @@ import type {
 } from "./types";
 import { SchemaValidator } from "./validator";
 
+/** 幂等记录：结果必须与原始请求内容指纹绑定，避免同一键不同参数被错误重放 */
+export interface IdempotencyRecord {
+  result: ExecutionResult;
+  fingerprint: string;
+}
+
 /** 幂等结果仓库：只缓存成功结果，失败允许重试 */
 export interface IdempotencyStore {
-  get(key: string): ExecutionResult | undefined;
-  set(key: string, result: ExecutionResult): void;
+  get(key: string): IdempotencyRecord | undefined;
+  set(key: string, record: IdempotencyRecord): void;
   clear(): void;
 }
 
+function cloneExecutionResult<T>(result: ExecutionResult<T>): ExecutionResult<T> {
+  try {
+    return structuredClone(result);
+  } catch {
+    return JSON.parse(JSON.stringify(result)) as ExecutionResult<T>;
+  }
+}
+
+function cloneIdempotencyRecord(record: IdempotencyRecord): IdempotencyRecord {
+  return {
+    fingerprint: record.fingerprint,
+    result: cloneExecutionResult(record.result)
+  };
+}
+
 export class MemoryIdempotencyStore implements IdempotencyStore {
-  private readonly results = new Map<string, ExecutionResult>();
+  private readonly records = new Map<string, IdempotencyRecord>();
   private readonly maxEntries: number;
 
   constructor(maxEntries = 1000) {
     this.maxEntries = maxEntries;
   }
 
-  get(key: string): ExecutionResult | undefined {
-    return this.results.get(key);
+  get(key: string): IdempotencyRecord | undefined {
+    const record = this.records.get(key);
+    return record ? cloneIdempotencyRecord(record) : undefined;
   }
 
-  set(key: string, result: ExecutionResult): void {
-    if (this.results.size >= this.maxEntries) {
-      const oldest = this.results.keys().next();
+  set(key: string, record: IdempotencyRecord): void {
+    if (this.records.size >= this.maxEntries) {
+      const oldest = this.records.keys().next();
       if (!oldest.done) {
-        this.results.delete(oldest.value);
+        this.records.delete(oldest.value);
       }
     }
-    this.results.set(key, result);
+    // 存储副本，避免调用方后续修改缓存内容
+    this.records.set(key, cloneIdempotencyRecord(record));
   }
 
   clear(): void {
-    this.results.clear();
+    this.records.clear();
   }
 
   get size(): number {
-    return this.results.size;
+    return this.records.size;
   }
 }
 
@@ -85,14 +108,87 @@ function describeError(error: unknown): string {
 }
 
 /**
+ * 稳定序列化：对象键排序，保证语义相同的输入得到相同指纹。
+ * 用于绑定幂等键与请求内容，防止同一键被复用于不同参数。
+ */
+function stableStringify(value: unknown, seen = new WeakSet<object>()): string {
+  if (value === undefined) {
+    return "undefined";
+  }
+  if (value === null) {
+    return "null";
+  }
+  if (typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : `number:${String(value)}`;
+  }
+  if (typeof value === "boolean") {
+    return value ? "true" : "false";
+  }
+  if (typeof value === "bigint") {
+    return `bigint:${value.toString()}`;
+  }
+  if (typeof value === "function" || typeof value === "symbol") {
+    return `[${typeof value}]`;
+  }
+  if (value instanceof Date) {
+    return `date:${value.toISOString()}`;
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) {
+      return "[circular]";
+    }
+    seen.add(value);
+    const items = value.map((item) => stableStringify(item, seen));
+    seen.delete(value);
+    return `[${items.join(",")}]`;
+  }
+  if (typeof value === "object") {
+    if (seen.has(value)) {
+      return "[circular]";
+    }
+    seen.add(value);
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], seen)}`);
+    seen.delete(value);
+    return `{${entries.join(",")}}`;
+  }
+  return String(value);
+}
+
+/** 对请求内容取指纹；不把原始输入（可能含敏感字段）直接存入幂等仓库 */
+async function fingerprintInput(value: unknown): Promise<string> {
+  const canonical = stableStringify(value);
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  // 回退实现：环境不支持 WebCrypto 时使用 FNV-1a 64 位
+  let hash = 0xcbf29ce484222325n;
+  for (let index = 0; index < canonical.length; index += 1) {
+    hash ^= BigInt(canonical.charCodeAt(index));
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash.toString(16).padStart(16, "0");
+}
+
+/**
  * 统一执行引擎。
  *
  * 固定管线：
- *   能力存在 → 幂等重放检查 → 参数校验 → 权限检查 → 状态版本检查
+ *   能力存在 → 参数校验 → 权限检查 → 幂等重放检查 → 状态版本检查
  *   → 执行 handler → 计算前后差异 → 业务结果校验 → 记录追踪 → 返回标准化结果
  *
  * 关键保证：
  * - 参数不合法时绝不调用 handler，也绝不修改应用状态
+ * - 权限检查先于幂等缓存读取：未授权调用者不能拿到缓存结果
+ * - 幂等键按能力 + 版本 + 调用者隔离，并绑定请求内容指纹：
+ *   不同调用者不会互相重放，同一键不同参数返回 IDEMPOTENCY_KEY_REUSED
  * - 权限拒绝 (denied) 与业务失败 (failed) 用不同状态返回，不丢失错误原因
  * - 不吞异常：任何异常都会变成带错误码的结构化结果
  */
@@ -151,26 +247,41 @@ export class CapabilityExecutor {
     let changes: StateChange[] | undefined;
 
     try {
-      definition = this.registryRef.require(name, options.version);
+      // 执行引擎使用内部定义（避免每次调用克隆 schema 导致校验编译缓存失效）
+      definition = this.registryRef.resolveForExecution(name, options.version);
 
-      const cached = this.lookupIdempotent(definition, execContext);
-      if (cached) {
+      const validation = this.validator.validate(definition.inputSchema, input === undefined ? {} : input);
+      if (!validation.valid) {
+        throw Errors.invalidInput(name, validation.issues);
+      }
+
+      const decision = this.permissions.check(definition.permission, execContext, definition.name);
+      if (!decision.allowed) {
+        throw decision.error ?? Errors.internal("权限检查失败");
+      }
+
+      const idempotencyKey = definition.idempotent ? this.idempotencyKeyOf(execContext) : undefined;
+      const cacheKey = idempotencyKey ? this.cacheKey(definition, actor, idempotencyKey) : undefined;
+      const fingerprint = idempotencyKey ? await fingerprintInput(input) : undefined;
+
+      let replayedResult: ExecutionResult | undefined;
+      if (cacheKey && fingerprint) {
+        const record = this.idempotencyStore.get(cacheKey);
+        if (record) {
+          if (record.fingerprint !== fingerprint) {
+            throw Errors.idempotencyKeyReused(name);
+          }
+          replayedResult = cloneExecutionResult(record.result);
+        }
+      }
+
+      if (replayedResult) {
         replayed = true;
-        status = cached.status;
-        data = cached.data;
-        error = cached.error;
-        changes = cached.changes;
+        status = replayedResult.status;
+        data = replayedResult.data;
+        error = replayedResult.error;
+        changes = replayedResult.changes;
       } else {
-        const validation = this.validator.validate(definition.inputSchema, input === undefined ? {} : input);
-        if (!validation.valid) {
-          throw Errors.invalidInput(name, validation.issues);
-        }
-
-        const decision = this.permissions.check(definition.permission, execContext, definition.name);
-        if (!decision.allowed) {
-          throw decision.error ?? Errors.internal("权限检查失败");
-        }
-
         this.assertStateVersion(execContext);
 
         if (this.state) {
@@ -202,15 +313,18 @@ export class CapabilityExecutor {
         data = output;
         status = "success";
 
-        if (definition.idempotent && this.idempotencyKeyOf(execContext)) {
-          this.idempotencyStore.set(this.cacheKey(definition, execContext.idempotencyKey as string), {
-            success: true,
-            operationId,
-            capability: name,
-            status: "success",
-            data,
-            changes,
-            durationMs: this.clock() - startedAtMs
+        if (cacheKey && fingerprint) {
+          this.idempotencyStore.set(cacheKey, {
+            fingerprint,
+            result: {
+              success: true,
+              operationId,
+              capability: name,
+              status: "success",
+              data,
+              changes,
+              durationMs: this.clock() - startedAtMs
+            }
           });
         }
       }
@@ -294,21 +408,12 @@ export class CapabilityExecutor {
     return typeof key === "string" && key.length > 0 ? key : undefined;
   }
 
-  private cacheKey(definition: CapabilityDefinition<unknown, unknown>, key: string): string {
-    return `${definition.name}@${definition.version}#${key}`;
-  }
-
-  private lookupIdempotent(
+  private cacheKey(
     definition: CapabilityDefinition<unknown, unknown>,
-    context: ExecutionContext
-  ): ExecutionResult | undefined {
-    if (!definition.idempotent) {
-      return undefined;
-    }
-    const key = this.idempotencyKeyOf(context);
-    if (!key) {
-      return undefined;
-    }
-    return this.idempotencyStore.get(this.cacheKey(definition, key));
+    actor: string,
+    key: string
+  ): string {
+    // 键按能力 + 版本 + 调用者隔离，使用稳定序列化避免分隔符碰撞
+    return stableStringify([definition.name, definition.version, actor, key]);
   }
 }

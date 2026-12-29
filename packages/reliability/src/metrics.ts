@@ -9,8 +9,8 @@ export interface MetricsReport {
   failedRuns: number;
   partiallySuccessfulRuns: number;
   successRate: number;
-  /** 只统计状态类断言全部通过的运行 */
-  finalStateCorrectRate: number;
+  /** 仅统计包含状态类断言的运行；无样本时为 null */
+  finalStateCorrectRate: number | null;
   /** equals / contains / exists / versionChanged 的通过率 */
   targetFieldAccuracy: number | null;
   /** unchanged 断言失败率，用于衡量"误伤非目标字段" */
@@ -73,10 +73,11 @@ function collectAssertions(records: ScenarioRunRecord[], type: AssertionResult["
 export function computeMetrics(records: ScenarioRunRecord[]): MetricsReport {
   const totalRuns = records.length;
   const passedRuns = records.filter((record) => record.passed).length;
-  const fullyStateCorrect = records.filter((record) => {
-    const results = stateAssertions(record.assertionResults);
-    return results.length > 0 && results.every((result) => result.passed);
-  }).length;
+  // 分母只包含具备状态类断言的运行，避免把无法判断状态的运行算作错误
+  const stateEligibleRuns = records.filter((record) => stateAssertions(record.assertionResults).length > 0);
+  const fullyStateCorrect = stateEligibleRuns.filter((record) =>
+    stateAssertions(record.assertionResults).every((result) => result.passed)
+  ).length;
   const partially = records.filter((record) => {
     const results = record.assertionResults;
     if (results.length === 0) {
@@ -134,7 +135,7 @@ export function computeMetrics(records: ScenarioRunRecord[]): MetricsReport {
     failedRuns: totalRuns - passedRuns,
     partiallySuccessfulRuns: partially,
     successRate: ratio(passedRuns, totalRuns),
-    finalStateCorrectRate: ratio(fullyStateCorrect, totalRuns),
+    finalStateCorrectRate: stateEligibleRuns.length > 0 ? ratio(fullyStateCorrect, stateEligibleRuns.length) : null,
     targetFieldAccuracy: targetAssertions.length > 0 ? ratio(targetPassed, targetAssertions.length) : null,
     unexpectedMutationRate: unchangedAssertions.length > 0 ? ratio(unchangedFailed, unchangedAssertions.length) : null,
     invalidInputDetectionRate: invalidInputRuns.length > 0 ? ratio(invalidInputDetected, invalidInputRuns.length) : null,

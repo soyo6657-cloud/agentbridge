@@ -7,22 +7,40 @@ pnpm typecheck
 pnpm test
 ```
 
-当前共有 12 个测试文件、101 个用例：
+当前共有 12 个测试文件、114 个用例：
 
 | 范围 | 文件 | 内容 |
 | --- | --- | --- |
-| Core | `packages/core/test/registry.test.ts` | 注册、重名保护、版本、注销、非法定义 |
+| Core | `packages/core/test/registry.test.ts` | 注册、重名保护、版本、注销、非法定义、Schema 隔离（原始 schema / list / describe / require 副本） |
 | Core | `packages/core/test/validator.test.ts` | 必填、类型、枚举、范围、长度、额外字段、缓存 |
 | Core | `packages/core/test/permission.test.ts` | 四级权限、破坏性确认、伪造权限无效 |
-| Core | `packages/core/test/executor.test.ts` | 成功、未注册、版本不符、非法参数、权限、冲突、异常、结果校验、幂等、脱敏、污染痕迹 |
-| Core | `packages/core/test/trace.test.ts` | 脱敏、截断、循环引用、深拷贝 |
+| Core | `packages/core/test/executor.test.ts` | 成功、未注册、版本不符、非法参数、权限、冲突、异常、结果校验、幂等（含越权读取、键冲突、调用者隔离、缓存篡改） |
+| Core | `packages/core/test/trace.test.ts` | 输入 / changes / error 统一脱敏、截断、循环引用、深拷贝、调用方篡改隔离 |
 | Core | `packages/core/test/state.test.ts` | 差异、路径、深比较、非目标字段、版本检查 |
 | Reliability | `packages/reliability/test/assertion.test.ts` | 8 种断言的通过与失败 |
-| Reliability | `packages/reliability/test/metrics.test.ts` | 成功率、分位、拦截率、Token 为 null、空输入 |
+| Reliability | `packages/reliability/test/metrics.test.ts` | 成功率、最终状态正确率口径、分位、拦截率、Token 为 null、空输入 |
 | Reliability | `packages/reliability/test/runner.test.ts` | 场景执行、假成功、非法参数、权限、重复、自定义适配器、场景校验 |
 | Adapters | `packages/adapters/test/direct-api.test.ts` | 能力列表、默认最小权限、忽略请求权限、contextProvider、幂等、参数错误 |
 | Demo | `examples/task-manager/tests/app.test.ts` | 六项能力、重置、冲突、权限、幂等、异常、故障注入 |
 | E2E | `tests/e2e.test.ts` | 8 个场景全通过、场景加载、假成功反证、报告生成与落盘 |
+
+### 安全回归测试（v0.1.1）
+
+以下反例均已固化为测试，修改执行链路后必须保持通过：
+
+| 风险 | 测试位置 | 期望行为 |
+| --- | --- | --- |
+| 未授权调用者通过幂等键读取缓存 | `executor.test.ts` | 返回 `PERMISSION_DENIED`（denied），不返回缓存 data，handler 不执行 |
+| 同一幂等键用于不同参数 | `executor.test.ts` | 返回 `IDEMPOTENCY_KEY_REUSED`，不重放旧结果，不执行 handler |
+| 不同调用者复用同一幂等键 | `executor.test.ts` | 按调用者隔离，各自独立执行，不互相重放 |
+| 调用方篡改缓存结果 | `executor.test.ts` | 后续重放仍返回原始结果 |
+| 权限拒绝写入缓存 | `executor.test.ts` | 拒绝不缓存，授权后同一键可正常执行 |
+| `changes` 泄露敏感字段 | `trace.test.ts` | 敏感路径与嵌套敏感字段替换为 `[REDACTED]` |
+| 错误消息 / 详情泄露凭据 | `trace.test.ts` | `Bearer`、`ghp_...`、`token=...` 等被脱敏，`details` 递归脱敏 |
+| 外部篡改 schema | `registry.test.ts` | 修改原始 schema、`list()`、`describe()`、`require()` 返回值均不影响后续校验 |
+| 指标分母口径错误 | `metrics.test.ts` | 无状态断言的运行不计入分母；无样本时返回 `null` |
+
+指标口径提醒：`finalStateCorrectRate` 只统计包含状态类断言的运行；`successRate` 统计全部运行。
 
 ## 2. 运行可靠性实验
 
@@ -125,7 +143,7 @@ Node 20 与 22 两套矩阵。
 
 ## 7. 已知测试局限
 
-- 脚本代理是确定性执行，无法覆盖"Agent 选错能力"这类推理错误；这类问题需要真实模型 Harness（路线图 v0.5）。
+- 脚本代理是确定性执行，无法覆盖"Agent 选错能力"这类推理错误；这类问题需要真实模型 Harness（路线图 v0.3）。
 - 没有并发压力测试，`STATE_CONFLICT` 通过串行版本号验证。
 - 导出（PDF）内容无法自动断言，场景中没有导出类断言。
 - 耗时数据量级很小，P95 只作趋势参考，不能当作性能结论。

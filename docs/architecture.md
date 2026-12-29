@@ -25,11 +25,11 @@ Reliability 只从 core 引入 `ExecutionResult` / `TraceEntry` / `getPath` / `d
 
 | 模块 | 职责 | 不负责 |
 | --- | --- | --- |
-| `registry.ts` | 能力注册、版本、描述导出、重名保护 | 执行能力 |
+| `registry.ts` | 能力注册、版本、描述导出、重名保护、Schema 隔离副本 | 执行能力 |
 | `validator.ts` | Ajv JSON Schema 校验（唯一校验机制） | 业务规则 |
 | `permission.ts` | 四级权限 + 破坏性确认 | 身份认证、服务端鉴权 |
 | `executor.ts` | 固定执行管线、幂等重放、版本冲突、结果校验、错误归一化 | 业务逻辑、存储 |
-| `trace.ts` | 操作追踪、敏感字段脱敏、截断 | 持久化（默认内存） |
+| `trace.ts` | 操作追踪、统一脱敏（输入 / changes / error）、截断 | 持久化（默认内存） |
 | `state.ts` | 状态差异、独立状态校验（目标字段 / 非目标字段 / 版本） | 读取应用状态（由应用提供） |
 | `errors.ts` | 稳定错误码与可重试性 | 日志上报 |
 
@@ -37,17 +37,29 @@ Reliability 只从 core 引入 `ExecutionResult` / `TraceEntry` / `getPath` / `d
 
 `CapabilityExecutor.execute(name, input, context, options)`：
 
-1. `registry.require(name, version)`：不存在 → `CAPABILITY_NOT_FOUND`；版本不符 → `CAPABILITY_VERSION_MISMATCH`。
-2. 幂等重放：能力 `idempotent === true` 且上下文有 `idempotencyKey` 时，命中缓存直接返回（`replayed: true`），记录一条追踪。
-3. `validator.validate(inputSchema, input)`：失败 → `INVALID_INPUT`（**handler 不执行、状态不变**）。
-4. `permissions.check(def.permission, context, def.name)`：失败 → `PERMISSION_DENIED` 或 `DESTRUCTIVE_CONFIRMATION_REQUIRED`，状态为 `denied`。
+1. `registry.resolveForExecution(name, version)`：不存在 → `CAPABILITY_NOT_FOUND`；版本不符 → `CAPABILITY_VERSION_MISMATCH`。
+2. `validator.validate(inputSchema, input)`：失败 → `INVALID_INPUT`（**handler 不执行、状态不变**）。
+3. `permissions.check(def.permission, context, def.name)`：失败 → `PERMISSION_DENIED` 或 `DESTRUCTIVE_CONFIRMATION_REQUIRED`，状态为 `denied`。**权限检查先于幂等缓存读取。**
+4. 幂等重放检查（仅 `idempotent === true` 且上下文有 `idempotencyKey`）：
+   - 缓存键 = 能力名 + 版本 + 调用者（`actor`）+ 幂等键的稳定序列化；
+   - 请求内容指纹 = 对输入做稳定序列化后取 SHA-256（环境不支持 WebCrypto 时回退 FNV-1a 64 位）；
+   - 命中且指纹一致 → 返回隔离副本（`replayed: true`），不进入状态版本检查与 handler；
+   - 命中但指纹不同 → `IDEMPOTENCY_KEY_REUSED`（不重放、不执行）。
 5. `context.expectedStateVersion` 与 `state.getVersion()` 比对：不一致 → `STATE_CONFLICT`（`retryable: true`，handler 不执行）。
 6. 状态快照 → `handler(input, context)` → 状态快照 → `diffStates` 得到 `changes`。
 7. `def.verifyResult` 存在则调用，抛错 → `RESULT_VALIDATION_FAILED`。
-8. 记录 `TraceEntry`（含 requestId、耗时、状态、错误码、脱敏输入、changes）。
-9. 返回 `ExecutionResult`。
+8. 成功时写入幂等记录（含请求指纹与结果副本）；失败不缓存。
+9. 记录 `TraceEntry`（含 requestId、耗时、状态、错误码；输入、changes、error 统一脱敏）。
+10. 返回 `ExecutionResult`。
 
 任何一步抛错都会进入统一的错误归一化：`AgentAppKitError` 保留错误码，其他异常包装为 `HANDLER_ERROR`（handler 内）或 `INTERNAL_ERROR`（引擎内）。
+
+### Schema 隔离
+
+- `register()` / `replace()` 会深拷贝传入的 `inputSchema`，调用方后续修改原始定义不影响内部校验。
+- `list()` / `describe()` 返回的描述对象含 schema 深拷贝；`get()` / `require()` 返回定义隔离副本。
+- 执行引擎通过内部方法 `resolveForExecution()` 使用注册时的 schema，保证 Ajv 编译缓存稳定。
+- 外部调用者修改任何返回对象都不会改变后续校验行为（有回归测试覆盖）。
 
 ## 4. 数据结构
 
@@ -85,7 +97,14 @@ Reliability 只从 core 引入 `ExecutionResult` / `TraceEntry` / `getPath` / `d
 
 ### TraceEntry
 
-在 `ExecutionResult` 基础上增加 `requestId`、`actor`、`capabilityVersion`、`permission`、`startedAt` / `finishedAt`、`inputSummary`（已脱敏）。
+在 `ExecutionResult` 基础上增加 `requestId`、`actor`、`capabilityVersion`、`permission`、`startedAt` / `finishedAt`、`inputSummary`。
+
+脱敏范围（v0.1.1 起统一处理）：
+
+- `inputSummary`：按字段名脱敏，并处理常见令牌格式（`Bearer ...`、`ghp_...`、`sk-...`、`token=...` 等）。
+- `changes`：路径含敏感字段名（如 `user.password`、`tasks.0.token`）时 `before` / `after` 整体替换为 `[REDACTED]`；路径不敏感时对值递归脱敏嵌套敏感字段。
+- `error`：`message` 做文本脱敏；`details` 递归按字段名脱敏。
+- 所有字符串仍受长度截断、对象深度与数组长度限制；记录时生成新对象，调用方后续修改不影响已存追踪。
 
 ## 5. 错误码
 
@@ -99,6 +118,7 @@ Reliability 只从 core 引入 `ExecutionResult` / `TraceEntry` / `getPath` / `d
 | `PERMISSION_DENIED` | denied | 否 | 缺少所需权限 |
 | `DESTRUCTIVE_CONFIRMATION_REQUIRED` | denied | 否 | 破坏性操作未确认 |
 | `STATE_CONFLICT` | failed | 是 | 状态版本不一致 / 业务主动抛出 |
+| `IDEMPOTENCY_KEY_REUSED` | failed | 否 | 同一幂等键被用于不同请求内容 |
 | `HANDLER_ERROR` | failed | 否 | 业务 handler 抛异常 |
 | `RESULT_VALIDATION_FAILED` | failed | 否 | `verifyResult` 判定结果不正确 |
 | `INTERNAL_ERROR` | failed | 否 | 引擎内部问题（含缺少上下文） |
@@ -111,7 +131,7 @@ Reliability 只从 core 引入 `ExecutionResult` / `TraceEntry` / `getPath` / `d
 | `runner.ts` | 每个场景：reset → 初始快照 → 执行 → 最终快照 → 收集 trace → 断言 |
 | `agent.ts` | `AgentAdapter` 接口 + 固定脚本代理 |
 | `assertion.ts` | 8 种断言，输出预期值 / 实际值 / 通过与否 |
-| `metrics.ts` | 成功率、状态正确率、字段正确率、误改率、拦截率、耗时分位、Token（不可用为 null） |
+| `metrics.ts` | 成功率、最终状态正确率（仅统计含状态断言的运行，无样本为 null）、字段正确率、误改率、拦截率、耗时分位、Token（不可用为 null） |
 | `reporter.ts` | JSON + Markdown 报告，含环境、逐场景结果、失败明细、局限性 |
 
 ## 7. 扩展点
@@ -131,8 +151,10 @@ Reliability 只从 core 引入 `ExecutionResult` / `TraceEntry` / `getPath` / `d
 | 破坏性操作 | 需要 `destructive` 权限 **且** `destructiveConfirmed === true`；确认只能由宿主设置 |
 | 状态差异 | 由 core 计算，但验证时不用它，避免"自我证明" |
 | 结果校验 | 默认关闭的 `verifyResult`；"期望变更"属于业务判断，不能由框架臆测 |
-| 幂等 | 必须同时满足 `idempotent` 与 `idempotencyKey`；不靠布尔字段自动保证 |
-| 追踪存储 | 默认内存；生产需替换 `TraceSink`，并注意脱敏 |
+| 幂等 | 必须同时满足 `idempotent` 与 `idempotencyKey`；键按能力 + 版本 + 调用者隔离，并绑定请求内容指纹；不靠布尔字段自动保证 |
+| 幂等存储 | 内存实现存哈希指纹而非原始输入，读写均深拷贝；生产可替换为持久化实现 |
+| Schema 隔离 | 注册与导出都做深拷贝；外部修改描述对象不影响内部校验 |
+| 追踪存储 | 默认内存；生产需替换 `TraceSink`；脱敏由 `OperationTracer` 统一完成 |
 | 包形态 | 源码优先（v0.1），减少构建配置带来的"看起来能跑"的假象 |
 | 测试代理 | 固定脚本优先，先证明底层工程正确，再接真实模型 |
 
@@ -140,6 +162,7 @@ Reliability 只从 core 引入 `ExecutionResult` / `TraceEntry` / `getPath` / `d
 
 1. 未提供构建产物与 npm 包（入口指向 TS 源码）。
 2. `diffStates` 对数组删除按索引对齐，删除中间元素会产生后续元素的位移噪声。
-3. 幂等缓存是进程内 `Map`，无 TTL / 持久化。
+3. 幂等缓存是进程内 `Map`，无 TTL / 持久化；并发请求的原子性由宿主保证。
 4. `MemoryTraceSink` 无上限，长时间运行需要外部实现。
 5. 没有并发压测；`STATE_CONFLICT` 只在串行场景验证。
+6. 只有 1 个示例应用，通用性尚未被第二个独立应用证明（v0.2）。

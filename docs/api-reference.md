@@ -1,4 +1,4 @@
-# API 参考（v0.1.0）
+# API 参考（v0.1.1）
 
 所有包均为源码入口（`src/index.ts`），在 Node.js ≥ 20 下通过 `tsx` / `vitest` 运行。
 
@@ -64,17 +64,19 @@ interface ExecutionResult<T = unknown> {
 
 | 方法 | 说明 |
 | --- | --- |
-| `register(def)` | 注册能力；同名同版本重复注册抛 `DUPLICATE_CAPABILITY` |
-| `replace(def)` | 显式替换同版本能力 |
-| `get(name, version?)` | 查询能力（含 handler） |
-| `require(name, version?)` | 查询或抛错（`CAPABILITY_NOT_FOUND` / `CAPABILITY_VERSION_MISMATCH`） |
-| `list()` | 导出描述数组（不含 handler，按名称排序） |
-| `describe(name)` | 导出单个描述 |
+| `register(def)` | 注册能力（深拷贝 `inputSchema`）；同名同版本重复注册抛 `DUPLICATE_CAPABILITY` |
+| `replace(def)` | 显式替换同版本能力（同样深拷贝 schema） |
+| `get(name, version?)` | 查询能力（含 handler），返回隔离副本 |
+| `require(name, version?)` | 查询或抛错（`CAPABILITY_NOT_FOUND` / `CAPABILITY_VERSION_MISMATCH`），返回隔离副本 |
+| `list()` | 导出描述数组（不含 handler，按名称排序；`inputSchema` 为深拷贝） |
+| `describe(name)` | 导出单个描述（`inputSchema` 为深拷贝） |
 | `versionsOf(name)` | 已注册版本列表 |
 | `unregister(name)` / `unregisterVersion(name, version)` | 注销 |
 | `size` | 活跃能力数量 |
 
 同名不同版本视为版本演进，后注册者成为活跃版本；`get(name, "旧版本")` 仍可取到旧定义。
+
+Schema 隔离：外部修改注册时的原始 schema、`list()` / `describe()` 返回的 schema 或 `get()` / `require()` 返回的副本，都不会影响内部校验行为。执行引擎使用内部方法 `resolveForExecution()`（标注 `@internal`），调用方不应直接依赖。
 
 ### 1.3 SchemaValidator
 
@@ -113,18 +115,47 @@ await executor.execute<TOutput>(name, input, context, { version? });
 
 `executor.registry` 与 `executor.trace` 为只读访问器。
 
+执行顺序：能力查找 → 参数校验 → 权限检查 → 幂等重放检查 → 状态版本检查 → handler → 结果校验 → 追踪。
+
+幂等仓库接口（v0.1.1 起）：
+
+```ts
+interface IdempotencyRecord {
+  result: ExecutionResult;
+  fingerprint: string; // 请求内容的 SHA-256 指纹（回退实现为 FNV-1a 64 位）
+}
+
+interface IdempotencyStore {
+  get(key: string): IdempotencyRecord | undefined;
+  set(key: string, record: IdempotencyRecord): void;
+  clear(): void;
+}
+```
+
+- 缓存键由能力名、版本、调用者 `actor`、`idempotencyKey` 稳定序列化组成。
+- 同一键不同请求内容返回 `IDEMPOTENCY_KEY_REUSED`。
+- `MemoryIdempotencyStore` 读写均为深拷贝，且只保存指纹而不保存原始输入。
+- 失败结果不缓存；权限拒绝、参数错误、版本冲突不会写入缓存。
+
 ### 1.6 OperationTracer / TraceSink
 
 ```ts
 const tracer = new OperationTracer(options?);          // 内存 sink
 const tracer = new OperationTracer(sink, options?);    // 自定义 sink
 tracer.summarize(input);   // 脱敏 + 截断
-tracer.record(entry);
+tracer.record(entry);      // 统一脱敏 inputSummary / changes / error
 tracer.list();
 tracer.clear();
 ```
 
 `TracerOptions`：`sensitiveKeyPattern`、`maxStringLength`（200）、`maxDepth`（6）、`maxArrayLength`（50）、`maxObjectKeys`（50）。
+
+`record()` 会：
+
+- 对 `inputSummary` 递归脱敏并截断；
+- 对 `changes` 做路径级脱敏（路径含敏感字段名时 `before` / `after` 整体替换为 `[REDACTED]`），其余值递归脱敏嵌套敏感字段；
+- 对 `error.message` 做常见凭据文本脱敏，对 `error.details` 递归脱敏；
+- 生成新对象，后续修改原始输入、changes 或 error 不会影响已存记录。
 
 `MemoryTraceSink` 提供 `record` / `list` / `clear` / `size`，记录为深拷贝。
 
@@ -152,6 +183,7 @@ new AgentAppKitError(code, message, { retryable?, details?, cause? });
 error.toExecutionError();
 Errors.permissionDenied("write", ["read"]);
 Errors.stateConflict("版本冲突", { expected: 1, actual: 2 });
+Errors.idempotencyKeyReused("task.create"); // IDEMPOTENCY_KEY_REUSED
 toAgentAppKitError(unknownError, capabilityName?);
 ```
 
@@ -254,6 +286,12 @@ await writeReports(report, dir); // { jsonPath, mdPath }
 
 `MetricsReport` 字段：`totalScenarios`、`totalRuns`、`fullySuccessfulRuns`、`failedRuns`、`partiallySuccessfulRuns`、`successRate`、`finalStateCorrectRate`、`targetFieldAccuracy`、`unexpectedMutationRate`、`invalidInputDetectionRate`、`permissionBlockRate`、`avgDurationMs`、`p50DurationMs`、`p95DurationMs`、`avgToolCalls`、`tokensAvailable`、`totalTokens`、`limitations`。
 
+口径说明：
+
+- `finalStateCorrectRate: number | null`：分母只包含**具备状态类断言**的运行，分子为这些运行中状态类断言全部通过的数量；没有任何含状态断言的运行时返回 `null`。
+- `successRate`：所有运行中全部断言通过的比例。
+- `targetFieldAccuracy`、`unexpectedMutationRate`、`invalidInputDetectionRate`、`permissionBlockRate`：按对应断言或标签场景计算，无样本时为 `null`。
+
 无法获取的指标返回 `null`，不做估算。
 
 ## 3. Adapters
@@ -274,4 +312,4 @@ await adapter.call({ capability, input, requestId?, actor?, permissions?, idempo
 
 ## 4. 稳定性说明
 
-v0.1.0 的公开 API 已覆盖上述内容；v0.2 计划加入构建产物与 npm 发布，届时会保证 `main` / `types` / `exports` 指向编译产物，源码入口的行为不变。
+v0.1.1 的公开 API 已覆盖上述内容；v0.2.1 计划加入构建产物与 npm 发布，届时会保证 `main` / `types` / `exports` 指向编译产物，源码入口的行为不变。
