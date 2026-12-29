@@ -39,7 +39,7 @@ The verifier never trusts the agent's self-report or the SDK's `success` flag. S
 ## Quick start
 
 ```bash
-git clone <repo> agentbridge
+git clone https://github.com/soyo6657-cloud/agentbridge.git
 cd agentbridge
 pnpm install
 pnpm typecheck
@@ -103,6 +103,8 @@ This is fixed by tests in `tests/e2e.test.ts`.
 - Only the Direct API adapter exists; WebMCP / MCP adapters are intentionally not written before their APIs are verified.
 - Exported PDF content cannot be asserted automatically (the reference app prints via `window.print()`).
 - Permissions are in-process checks supplied by a trusted host; this is not server-side authorization.
+- Concurrent idempotency coordination is in-process only (shared via `IdempotencyStore`); no distributed lock or shared store is implemented yet.
+- Only one example app (`task-manager`) exists; a second independent app is planned to show the core is app-agnostic.
 
 ## Documentation (Chinese)
 
